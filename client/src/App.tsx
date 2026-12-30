@@ -1,0 +1,705 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Clapperboard, Film, Layers, Palette, Plus } from 'lucide-react';
+import {
+  estimateProjectCost,
+  resolveCurrencyRate,
+  type AssembleOptions,
+  type AssetType,
+  type AudioPeaks,
+  type FxRatesPayload,
+  type Job,
+  type Project,
+  type ProjectSummary,
+  type PublicSettings,
+  type Scene,
+  type StyleBible,
+} from '@sonorreel/shared';
+import { api, useProjectEvents } from './api/client';
+import { AudioTimeline } from './components/AudioTimeline';
+import { ExportView } from './components/ExportView';
+import { Header, type StudioTab } from './components/Header';
+import {
+  CreateProjectModal,
+  DeleteProjectModal,
+  ImportLyricsModal,
+  SettingsModal,
+} from './components/Modals';
+import { PreviewMonitor } from './components/PreviewMonitor';
+import { SceneEditor } from './components/SceneEditor';
+import { StyleCastView } from './components/StyleCastView';
+import { TranscribeModal } from './components/TranscribeModal';
+
+export function App() {
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [activeProject, setActiveProject] = useState<Project | null>(null);
+  const [peaks, setPeaks] = useState<AudioPeaks | null>(null);
+  const [settings, setSettings] = useState<PublicSettings | null>(null);
+  const [fxRates, setFxRates] = useState<FxRatesPayload | null>(null);
+  const [jobs, setJobs] = useState<Job[]>([]);
+
+  const [activeTab, setActiveTab] = useState<StudioTab>('timeline');
+  const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
+  const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
+
+  const [playheadSec, setPlayheadSec] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [loopScene, setLoopScene] = useState(false);
+
+  const [showNewModal, setShowNewModal] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [showTranscribeModal, setShowTranscribeModal] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [toast, setToast] = useState<{ kind: 'error' | 'info'; message: string } | null>(null);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const activeProjectRef = useRef<Project | null>(activeProject);
+  activeProjectRef.current = activeProject;
+
+  const showError = useCallback((err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    setToast({ kind: 'error', message: msg });
+    setTimeout(() => setToast((t) => (t?.message === msg ? null : t)), 5000);
+  }, []);
+
+  const showInfo = useCallback((message: string) => {
+    setToast({ kind: 'info', message });
+    setTimeout(() => setToast((t) => (t?.message === message ? null : t)), 3500);
+  }, []);
+
+  const loadProject = useCallback(async (id: string) => {
+    try {
+      const [proj, jobList] = await Promise.all([api.getProject(id), api.listJobs(id)]);
+      setActiveProject(proj);
+      setJobs(jobList);
+      setSelectedSceneId((prev) =>
+        prev && proj.scenes.some((s) => s.id === prev) ? prev : proj.scenes[0]?.id ?? null,
+      );
+      if (proj.audio) {
+        api.getPeaks(id).then(setPeaks).catch(() => setPeaks(null));
+      } else {
+        setPeaks(null);
+      }
+    } catch (err) {
+      showError(err);
+    }
+  }, [showError]);
+
+  const refreshProjectsList = useCallback(async () => {
+    try {
+      const list = await api.listProjects();
+      setProjects(list);
+      return list;
+    } catch (err) {
+      showError(err);
+      return [];
+    }
+  }, [showError]);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [s, list] = await Promise.all([api.getSettings(), api.listProjects()]);
+        setSettings(s);
+        setProjects(list);
+        api
+          .getFxRates(false, s.displayCurrency !== 'USD' ? s.displayCurrency : undefined)
+          .then(setFxRates)
+          .catch(() => {});
+        if (list.length > 0) {
+          await loadProject(list[0].id);
+        }
+      } catch (err) {
+        showError(err);
+      }
+    })();
+  }, [loadProject, showError]);
+
+  // Real-time SSE updates for jobs & project changes
+  const handleJobEvent = useCallback((job: Job) => {
+    setJobs((prev) => {
+      const idx = prev.findIndex((j) => j.id === job.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = job;
+        return next;
+      }
+      return [job, ...prev].slice(0, 60);
+    });
+  }, []);
+
+  const handleProjectChanged = useCallback(() => {
+    if (activeProject?.id) {
+      void api.getProject(activeProject.id).then((proj) => {
+        setActiveProject(proj);
+        void refreshProjectsList();
+      });
+    }
+  }, [activeProject?.id, refreshProjectsList]);
+
+  useProjectEvents(activeProject?.id ?? null, handleJobEvent, handleProjectChanged);
+
+  // Sync selected shot whenever selected scene changes
+  const selectedScene = useMemo(
+    () => activeProject?.scenes.find((s) => s.id === selectedSceneId) ?? activeProject?.scenes[0] ?? null,
+    [activeProject, selectedSceneId],
+  );
+
+  useEffect(() => {
+    if (!selectedScene) {
+      setSelectedShotId(null);
+      return;
+    }
+    if (!selectedShotId || !selectedScene.shots.some((sh) => sh.id === selectedShotId)) {
+      setSelectedShotId(selectedScene.shots[0]?.id ?? null);
+    }
+  }, [selectedScene, selectedShotId]);
+
+  const selectedShot = useMemo(
+    () => selectedScene?.shots.find((sh) => sh.id === selectedShotId) ?? selectedScene?.shots[0] ?? null,
+    [selectedScene, selectedShotId],
+  );
+
+  // Audio playback events & scene looping
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    const onTimeUpdate = () => {
+      const t = audio.currentTime;
+      setPlayheadSec(t);
+      if (loopScene && selectedScene && t >= selectedScene.endSec) {
+        audio.currentTime = selectedScene.startSec;
+      }
+    };
+    const onPlay = () => setIsPlaying(true);
+    const onPause = () => setIsPlaying(false);
+    const onEnded = () => setIsPlaying(false);
+
+    audio.addEventListener('timeupdate', onTimeUpdate);
+    audio.addEventListener('play', onPlay);
+    audio.addEventListener('pause', onPause);
+    audio.addEventListener('ended', onEnded);
+    return () => {
+      audio.removeEventListener('timeupdate', onTimeUpdate);
+      audio.removeEventListener('play', onPlay);
+      audio.removeEventListener('pause', onPause);
+      audio.removeEventListener('ended', onEnded);
+    };
+  }, [activeProject?.audio?.filename, loopScene, selectedScene]);
+
+  const handleSeek = useCallback((sec: number) => {
+    setPlayheadSec(sec);
+    if (audioRef.current) {
+      audioRef.current.currentTime = sec;
+    }
+  }, []);
+
+  const handleTogglePlay = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.paused) {
+      void audio.play();
+    } else {
+      audio.pause();
+    }
+  }, []);
+
+  const commitScenes = useCallback(
+    async (scenes: Scene[]): Promise<Project | null> => {
+      const current = activeProjectRef.current;
+      if (!current) return null;
+      try {
+        const updated = await api.saveScenes(current.id, scenes);
+        activeProjectRef.current = updated;
+        setActiveProject(updated);
+        return updated;
+      } catch (err) {
+        showError(err);
+        return null;
+      }
+    },
+    [showError],
+  );
+
+  const handleSplitAtPlayhead = useCallback(() => {
+    if (!activeProject) return;
+    const idx = activeProject.scenes.findIndex(
+      (s) => playheadSec > s.startSec + 0.8 && playheadSec < s.endSec - 0.8,
+    );
+    if (idx < 0) {
+      showInfo('Move playhead at least 0.8s inside a scene to split.');
+      return;
+    }
+    const target = activeProject.scenes[idx];
+    const cut = Math.round(playheadSec * 10) / 10;
+    const newScene: Scene = {
+      ...target,
+      id: `sc-${Date.now().toString(36)}`,
+      title: `${target.title} (Part 2)`,
+      startSec: cut,
+      endSec: target.endSec,
+      transitionIn: 'crossfade',
+      transitionDurationSec: 0.5,
+      shots: [],
+    };
+    const next = [...activeProject.scenes];
+    next[idx] = { ...target, endSec: cut };
+    next.splice(idx + 1, 0, newScene);
+    setSelectedSceneId(newScene.id);
+    void commitScenes(next);
+  }, [activeProject, playheadSec, commitScenes, showInfo]);
+
+  // Keyboard shortcuts: Space (play/pause) and S (split at playhead)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'Space' && activeProject?.audio) {
+        e.preventDefault();
+        handleTogglePlay();
+      } else if ((e.key === 's' || e.key === 'S') && activeTab === 'timeline' && activeProject) {
+        e.preventDefault();
+        handleSplitAtPlayhead();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeProject, activeTab, handleTogglePlay, handleSplitAtPlayhead]);
+
+  const handleCreateProject = async (name: string, audioFile: File | null) => {
+    const proj = await api.createProject(name);
+    if (audioFile) {
+      try {
+        await api.uploadAudio(proj.id, audioFile);
+      } catch (err) {
+        await api.deleteProject(proj.id).catch(() => {});
+        throw err;
+      }
+    }
+    await refreshProjectsList();
+    await loadProject(proj.id);
+    setActiveTab('timeline');
+  };
+
+  const handleDeleteProject = useCallback(async () => {
+    if (!activeProject) return;
+    const deletedId = activeProject.id;
+    const deletedName = activeProject.name;
+    await api.deleteProject(deletedId);
+    const remaining = await refreshProjectsList();
+    setPlayheadSec(0);
+    setIsPlaying(false);
+    if (remaining.length > 0) {
+      await loadProject(remaining[0].id);
+    } else {
+      setActiveProject(null);
+      setPeaks(null);
+      setJobs([]);
+      setSelectedSceneId(null);
+      setSelectedShotId(null);
+    }
+    showInfo(`Deleted "${deletedName}".`);
+  }, [activeProject, refreshProjectsList, loadProject, showInfo]);
+
+  const handleAddScene = () => {
+    if (!activeProject) return;
+    const last = activeProject.scenes[activeProject.scenes.length - 1];
+    const startSec = last ? last.endSec : 0;
+    const endSec = Math.round((startSec + 6) * 10) / 10;
+    const nextScene: Scene = {
+      id: `sc-${Date.now().toString(36)}`,
+      title: `Scene ${activeProject.scenes.length + 1}`,
+      startSec,
+      endSec,
+      lyrics: '',
+      description: '',
+      mood: 'Cinematic',
+      cameraMove: 'slow-push-in',
+      transitionIn: activeProject.scenes.length === 0 ? 'cut' : 'crossfade',
+      transitionDurationSec: activeProject.scenes.length === 0 ? 0 : 0.6,
+      tierOverride: null,
+      assetIds: [],
+      continuityFromPrevious: false,
+      shots: [],
+    };
+    setSelectedSceneId(nextScene.id);
+    void commitScenes([...activeProject.scenes, nextScene]);
+  };
+
+  const handleDeleteScene = () => {
+    if (!activeProject || !selectedScene || activeProject.scenes.length <= 1) return;
+    const idx = activeProject.scenes.findIndex((s) => s.id === selectedScene.id);
+    const next = activeProject.scenes.filter((s) => s.id !== selectedScene.id);
+    // Close gap smoothly
+    if (idx > 0 && next[idx - 1]) {
+      next[idx - 1] = { ...next[idx - 1], endSec: selectedScene.endSec };
+    } else if (next[0]) {
+      next[0] = { ...next[0], startSec: selectedScene.startSec };
+    }
+    setSelectedSceneId(next[Math.max(0, idx - 1)]?.id ?? null);
+    void commitScenes(next);
+  };
+
+  const handleUpdateSingleScene = async (updatedScene: Scene): Promise<void> => {
+    const current = activeProjectRef.current;
+    if (!current) return;
+    const next = current.scenes.map((s) => (s.id === updatedScene.id ? updatedScene : s));
+    await commitScenes(next);
+  };
+
+  const handleEnhanceScene = async (sceneId: string): Promise<string | null> => {
+    const current = activeProjectRef.current;
+    if (!current) return null;
+    try {
+      const enhanced = await api.enhanceScene(current.id, sceneId);
+      const latest = activeProjectRef.current;
+      if (!latest || latest.id !== current.id) return null;
+      const next = latest.scenes.map((s) =>
+        s.id === sceneId ? { ...s, description: enhanced.description, mood: enhanced.mood } : s,
+      );
+      const saved = await commitScenes(next);
+      showInfo(enhanced.usedGemini ? 'Enhanced with Gemini!' : 'Enhanced with offline cinematic director.');
+      return saved ? enhanced.description : null;
+    } catch (err) {
+      showError(err);
+      return null;
+    }
+  };
+
+  const handleRefreshFxRates = useCallback(async (currency?: string) => {
+    try {
+      const updated = await api.getFxRates(true, currency);
+      setFxRates(updated);
+      showInfo(
+        updated.stale
+          ? 'Could not reach FX API — using cached rates.'
+          : `Updated exchange rates (${updated.source}, ${updated.date}).`,
+      );
+    } catch (err) {
+      showError(err);
+    }
+  }, [showInfo, showError]);
+
+  const provider = settings?.activeProvider ?? 'mock';
+  const currencyConfig = useMemo(
+    () =>
+      resolveCurrencyRate(
+        settings?.displayCurrency ?? 'USD',
+        fxRates?.rates,
+        settings?.customFxRate,
+      ),
+    [settings?.displayCurrency, settings?.customFxRate, fxRates?.rates],
+  );
+  const costSummary = useMemo(
+    () => (activeProject ? estimateProjectCost(activeProject, provider) : null),
+    [activeProject, provider],
+  );
+  const veoFastCost = useMemo(
+    () => (activeProject ? estimateProjectCost(activeProject, 'veo-vertex').byTierComparison.fastVideoOnly : 0),
+    [activeProject],
+  );
+
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-[#0b0d12] text-slate-100">
+      <Header
+        projects={projects}
+        activeProject={activeProject}
+        settings={settings}
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        onSelectProject={(id) => void loadProject(id)}
+        onOpenNewProject={() => setShowNewModal(true)}
+        onOpenDeleteProject={() => setShowDeleteModal(true)}
+        onOpenSettings={() => setShowSettingsModal(true)}
+        estimatedActiveCost={costSummary?.totalEstimatedUsd ?? 0}
+        estimatedVeoFastCost={veoFastCost}
+        currencyConfig={currencyConfig}
+      />
+
+      {/* Mobile / narrow tab bar */}
+      <div className="flex items-center justify-center gap-1 border-b border-[#2a3040] bg-[#141720] p-1.5 lg:hidden">
+        {(
+          [
+            { id: 'timeline', label: 'Timeline', icon: <Layers className="h-3.5 w-3.5" /> },
+            { id: 'style', label: 'Style & Cast', icon: <Palette className="h-3.5 w-3.5" /> },
+            { id: 'export', label: 'Export', icon: <Clapperboard className="h-3.5 w-3.5" /> },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium ${
+              activeTab === tab.id ? 'bg-indigo-600 text-white' : 'text-slate-400'
+            }`}
+          >
+            {tab.icon}
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Main Content */}
+      {!activeProject ? (
+        <main className="flex flex-1 flex-col items-center justify-center gap-6 p-8 text-center">
+          <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-amber-500 shadow-2xl shadow-indigo-500/20">
+            <Film className="h-8 w-8 text-white" />
+          </div>
+          <div className="max-w-lg">
+            <h1 className="text-2xl font-bold tracking-tight text-white">
+              Welcome to Sonor<span className="text-amber-400">Reel</span>
+            </h1>
+            <p className="mt-2 text-sm text-slate-400">
+              Annotate songs with lyrics & scene descriptions, plan Veo 3.1 shots with live cost estimates, test the entire pipeline free in <span className="text-emerald-300">Mock Studio</span> mode, and assemble finished MP4 music videos synced to your track.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => setShowNewModal(true)}
+              className="inline-flex h-11 items-center gap-2 rounded-xl bg-amber-500 px-5 text-sm font-semibold text-slate-950 shadow-lg shadow-amber-900/30 transition hover:bg-amber-400"
+            >
+              <Plus className="h-4 w-4" />
+              Create New Project
+            </button>
+          </div>
+        </main>
+      ) : activeTab === 'timeline' ? (
+        <main className="flex flex-1 flex-col overflow-hidden">
+          <AudioTimeline
+            project={activeProject}
+            peaks={peaks}
+            selectedSceneId={selectedScene?.id ?? null}
+            playheadSec={playheadSec}
+            isPlaying={isPlaying}
+            loopScene={loopScene}
+            audioRef={audioRef}
+            jobs={jobs}
+            onSeek={handleSeek}
+            onTogglePlay={handleTogglePlay}
+            onToggleLoopScene={() => setLoopScene((v) => !v)}
+            onSelectScene={setSelectedSceneId}
+            onCommitScenes={(scenes) => void commitScenes(scenes)}
+            onAddScene={handleAddScene}
+            onSplitAtPlayhead={handleSplitAtPlayhead}
+            onDeleteScene={handleDeleteScene}
+            onOpenImportLyrics={() => setShowImportModal(true)}
+            onOpenTranscribe={() => setShowTranscribeModal(true)}
+            onUploadAudio={(file) => {
+              void api
+                .uploadAudio(activeProject.id, file)
+                .then(async (updated) => {
+                  setActiveProject(updated);
+                  const p = await api.getPeaks(updated.id);
+                  setPeaks(p);
+                  showInfo('Audio uploaded & waveform analyzed.');
+                })
+                .catch(showError);
+            }}
+          />
+
+          <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
+            <div className="min-h-0 overflow-hidden lg:col-span-8">
+              {selectedScene ? (
+                <SceneEditor
+                  project={activeProject}
+                  scene={selectedScene}
+                  sceneIndex={activeProject.scenes.findIndex((s) => s.id === selectedScene.id)}
+                  selectedShotId={selectedShot?.id ?? null}
+                  provider={provider}
+                  currencyConfig={currencyConfig}
+                  jobs={jobs}
+                  onSelectShot={setSelectedShotId}
+                  onUpdateScene={handleUpdateSingleScene}
+                  onEnhanceScene={handleEnhanceScene}
+                  onGenerateKeyframe={(shotId) => {
+                    void api.generateKeyframe(activeProject.id, shotId).catch(showError);
+                  }}
+                  onGenerateClip={(shotId) => {
+                    void api.generateClip(activeProject.id, shotId).catch(showError);
+                  }}
+                  onSelectTake={(shotId, kind, takeId) => {
+                    const patch =
+                      kind === 'keyframe'
+                        ? { activeKeyframeTakeId: takeId }
+                        : { activeClipTakeId: takeId };
+                    void api
+                      .updateShot(activeProject.id, shotId, patch)
+                      .then(setActiveProject)
+                      .catch(showError);
+                  }}
+                  onUpdateShot={(shotId, patch) => {
+                    void api
+                      .updateShot(activeProject.id, shotId, patch)
+                      .then(setActiveProject)
+                      .catch(showError);
+                  }}
+                />
+              ) : (
+                <div className="flex h-full items-center justify-center text-sm text-slate-500">
+                  Add a scene on the timeline to begin annotating.
+                </div>
+              )}
+            </div>
+
+            <div className="min-h-0 overflow-hidden lg:col-span-4">
+              <PreviewMonitor
+                project={activeProject}
+                scene={selectedScene}
+                shot={selectedShot}
+                jobs={jobs}
+                audioRef={audioRef}
+                onGenerateAllKeyframes={() => {
+                  void api
+                    .generateAll(activeProject.id, 'keyframes', true)
+                    .then((res) => showInfo(`Queued ${res.count} keyframe job(s).`))
+                    .catch(showError);
+                }}
+                onGenerateAllClips={() => {
+                  void api
+                    .generateAll(activeProject.id, 'clips', true)
+                    .then((res) => showInfo(`Queued ${res.count} clip job(s).`))
+                    .catch(showError);
+                }}
+                onGoToExport={() => setActiveTab('export')}
+                onCancelJob={(jobId) => {
+                  void api.cancelJob(jobId).catch(showError);
+                }}
+              />
+            </div>
+          </div>
+        </main>
+      ) : activeTab === 'style' ? (
+        <main className="flex-1 overflow-y-auto">
+          <StyleCastView
+            project={activeProject}
+            currencyConfig={currencyConfig}
+            onSaveStyleBible={async (patch: Partial<StyleBible>) => {
+              const updated = await api.updateProject(activeProject.id, { styleBible: patch });
+              setActiveProject(updated);
+              showInfo('Style Bible saved.');
+            }}
+            onUploadAsset={async (opts: { file: File; name: string; type: AssetType; description: string }) => {
+              const updated = await api.uploadAsset(activeProject.id, opts);
+              setActiveProject(updated);
+              showInfo(`Added reference "${opts.name}".`);
+            }}
+            onDeleteAsset={async (assetId: string) => {
+              const updated = await api.deleteAsset(activeProject.id, assetId);
+              setActiveProject(updated);
+              showInfo('Reference asset deleted.');
+            }}
+          />
+        </main>
+      ) : (
+        <main className="flex-1 overflow-y-auto">
+          <ExportView
+            project={activeProject}
+            provider={provider}
+            currencyConfig={currencyConfig}
+            fxRates={fxRates}
+            jobs={jobs}
+            onAssemble={async (options: AssembleOptions) => {
+              try {
+                await api.assemble(activeProject.id, options);
+                showInfo('Video assembly started…');
+              } catch (err) {
+                showError(err);
+              }
+            }}
+          />
+        </main>
+      )}
+
+      {/* Modals */}
+      {showNewModal && (
+        <CreateProjectModal
+          onClose={() => setShowNewModal(false)}
+          onCreate={handleCreateProject}
+        />
+      )}
+
+      {showDeleteModal && activeProject && (
+        <DeleteProjectModal
+          projectName={activeProject.name}
+          onClose={() => setShowDeleteModal(false)}
+          onConfirm={handleDeleteProject}
+        />
+      )}
+
+      {showImportModal && activeProject && (
+        <ImportLyricsModal
+          totalDurationSec={activeProject.audio?.durationSec ?? 24}
+          onClose={() => setShowImportModal(false)}
+          onImport={async (mode, text) => {
+            const updated = await api.importLyrics(activeProject.id, mode, text);
+            setActiveProject(updated);
+            setSelectedSceneId(updated.scenes[0]?.id ?? null);
+            showInfo(`Imported ${updated.scenes.length} scenes from lyrics.`);
+          }}
+        />
+      )}
+
+      {showTranscribeModal && activeProject && (
+        <TranscribeModal
+          project={activeProject}
+          settings={settings}
+          jobs={jobs}
+          onClose={() => setShowTranscribeModal(false)}
+          onOpenSettings={() => setShowSettingsModal(true)}
+          onApplyScenes={async (scenes) => {
+            const updated = await api.saveScenes(activeProject.id, scenes);
+            setActiveProject(updated);
+            setSelectedSceneId(updated.scenes[0]?.id ?? null);
+            showInfo(`Applied ${updated.scenes.length} transcribed scenes to timeline.`);
+          }}
+          onJobQueued={(job) => handleJobEvent(job)}
+          onCancelJob={(jobId) => {
+            void api.cancelJob(jobId).catch(showError);
+          }}
+        />
+      )}
+
+      {showSettingsModal && settings && (
+        <SettingsModal
+          settings={settings}
+          fxRates={fxRates}
+          onRefreshFxRates={handleRefreshFxRates}
+          onClose={() => setShowSettingsModal(false)}
+          onSave={async (patch) => {
+            const updated = await api.updateSettings(patch);
+            setSettings(updated);
+            if (
+              updated.displayCurrency !== 'USD' &&
+              !updated.customFxRate &&
+              !fxRates?.rates[updated.displayCurrency]
+            ) {
+              api
+                .getFxRates(true, updated.displayCurrency)
+                .then(setFxRates)
+                .catch(() => {});
+            }
+            showInfo(
+              `Saved settings (${updated.activeProvider}, ${updated.displayCurrency}).`,
+            );
+          }}
+        />
+      )}
+
+      {/* Toast */}
+      {toast && (
+        <div
+          className={`fixed bottom-4 right-4 z-50 max-w-sm rounded-xl border px-4 py-2.5 text-xs font-medium shadow-2xl ${
+            toast.kind === 'error'
+              ? 'border-rose-500/50 bg-rose-950/90 text-rose-100'
+              : 'border-indigo-500/50 bg-[#1c202c]/95 text-slate-100'
+          }`}
+        >
+          {toast.message}
+        </div>
+      )}
+    </div>
+  );
+}
+export default App;

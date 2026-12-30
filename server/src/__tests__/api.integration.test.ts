@@ -1,0 +1,340 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Job, Project } from '@sonorreel/shared';
+import { createApp } from '../app.js';
+import { resolveMediaFile } from '../storage/projectStore.js';
+import { probeMedia, runFfmpeg } from '../utils/ffmpeg.js';
+
+let tempDataDir = '';
+const app = createApp();
+
+async function waitForJobs(projectId: string, jobIds: string[], timeoutMs = 90_000): Promise<Job[]> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const res = await request(app).get(`/api/projects/${projectId}/jobs`).expect(200);
+    const jobs = res.body as Job[];
+    const tracked = jobIds.map((id) => jobs.find((j) => j.id === id)).filter((j): j is Job => Boolean(j));
+    if (tracked.length === jobIds.length && tracked.every((j) => j.status === 'completed' || j.status === 'failed' || j.status === 'cancelled')) {
+      return tracked;
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error(`Timed out waiting for jobs: ${jobIds.join(', ')}`);
+}
+
+beforeAll(() => {
+  tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sonorreel-test-'));
+  process.env.SONORREEL_DATA_DIR = tempDataDir;
+});
+
+afterAll(() => {
+  if (tempDataDir && fs.existsSync(tempDataDir)) {
+    fs.rmSync(tempDataDir, { recursive: true, force: true });
+  }
+});
+
+describe('SonorReel API end-to-end (Mock Studio)', () => {
+  it('masks Gemini API keys and never echoes raw secrets', async () => {
+    const secret = 'AIzaSyTEST_SECRET_KEY_1234';
+    const patchRes = await request(app)
+      .patch('/api/settings')
+      .send({ geminiApiKey: secret, activeProvider: 'mock' })
+      .expect(200);
+
+    expect(patchRes.body.hasGeminiApiKey).toBe(true);
+    expect(patchRes.body.geminiKeyLast4).toBe('1234');
+    expect(JSON.stringify(patchRes.body)).not.toContain(secret);
+
+    const getRes = await request(app).get('/api/settings').expect(200);
+    expect(getRes.body.hasGeminiApiKey).toBe(true);
+    expect(getRes.body.geminiKeyLast4).toBe('1234');
+    expect(getRes.body.displayCurrency).toBe('USD');
+    expect(getRes.body.customFxRate).toBeNull();
+    expect(JSON.stringify(getRes.body)).not.toContain(secret);
+
+    const fxSettingRes = await request(app)
+      .patch('/api/settings')
+      .send({ displayCurrency: 'gbp', customFxRate: 0.79 })
+      .expect(200);
+    expect(fxSettingRes.body.displayCurrency).toBe('GBP');
+    expect(fxSettingRes.body.customFxRate).toBe(0.79);
+
+    const fxRes = await request(app).get('/api/fx/rates').expect(200);
+    expect(fxRes.body.base).toBe('USD');
+    expect(fxRes.body.rates.USD).toBe(1);
+
+    // Reset currency back to default USD for subsequent tests
+    await request(app)
+      .patch('/api/settings')
+      .send({ displayCurrency: 'USD', customFxRate: null })
+      .expect(200);
+  });
+
+  it('creates project, uploads audio, sets scenes, generates keyframes + clips, and assembles zero-drift MP4 with transitions and burned lyrics', async () => {
+    // 1. Synthesize a temporary 24s test WAV file and upload it via the real workflow
+    const tmpWav = path.join(tempDataDir, 'test-track.wav');
+    await runFfmpeg([
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=24',
+      '-ac',
+      '2',
+      '-c:a',
+      'pcm_s16le',
+      '-y',
+      tmpWav,
+    ]);
+
+    const createRes = await request(app)
+      .post('/api/projects')
+      .send({ name: 'Integration Test Song' })
+      .expect(201);
+    const created = createRes.body as Project;
+    expect(created.name).toBe('Integration Test Song');
+
+    const audioRes = await request(app)
+      .post(`/api/projects/${created.id}/audio`)
+      .attach('audio', tmpWav)
+      .expect(200);
+    let project = audioRes.body as Project;
+    expect(project.audio).not.toBeNull();
+    expect(project.audio!.durationSec).toBeCloseTo(24, 0);
+
+    const scenesRes = await request(app)
+      .put(`/api/projects/${project.id}/scenes`)
+      .send({
+        scenes: [
+          {
+            id: 'sc-1',
+            title: 'Opening Skyline',
+            startSec: 0,
+            endSec: 6,
+            lyrics: 'First verse begins',
+            description: 'Wide establishing city shot at night',
+            mood: 'Cyan rain',
+            cameraMove: 'aerial-crane',
+            transitionIn: 'cut',
+            transitionDurationSec: 0,
+            tierOverride: null,
+            assetIds: [],
+            continuityFromPrevious: false,
+          },
+          {
+            id: 'sc-2',
+            title: 'Verse Sequence',
+            startSec: 6,
+            endSec: 12,
+            lyrics: 'Shadows fade away',
+            description: 'Tracking shot down a wet street',
+            mood: 'Warm amber',
+            cameraMove: 'slow-push-in',
+            transitionIn: 'crossfade',
+            transitionDurationSec: 0.6,
+            tierOverride: null,
+            assetIds: [],
+            continuityFromPrevious: false,
+          },
+          {
+            id: 'sc-3',
+            title: 'Chorus Burst',
+            startSec: 12,
+            endSec: 18,
+            lyrics: 'Lights glow bright tonight',
+            description: 'Dynamic orbiting rooftop shot',
+            mood: 'Electric violet',
+            cameraMove: 'orbit',
+            transitionIn: 'fade-black',
+            transitionDurationSec: 0.6,
+            tierOverride: null,
+            assetIds: [],
+            continuityFromPrevious: false,
+          },
+          {
+            id: 'sc-4',
+            title: 'Outro Dawn',
+            startSec: 18,
+            endSec: 24,
+            lyrics: 'Morning clears the sky',
+            description: 'Pull-out over calm horizon',
+            mood: 'Calm dawn emerald',
+            cameraMove: 'slow-pull-out',
+            transitionIn: 'wipe-left',
+            transitionDurationSec: 0.6,
+            tierOverride: null,
+            assetIds: [],
+            continuityFromPrevious: true,
+          },
+        ],
+      })
+      .expect(200);
+    project = scenesRes.body as Project;
+    expect(project.scenes).toHaveLength(4);
+
+    // Waveform peaks available
+    const peaksRes = await request(app).get(`/api/projects/${project.id}/audio/peaks`).expect(200);
+    expect(peaksRes.body.peaks.length).toBe(1000);
+
+    // 2. Generate keyframe for shot 0
+    const firstShotId = project.scenes[0].shots[0].id;
+    const kfJobRes = await request(app)
+      .post(`/api/projects/${project.id}/shots/${firstShotId}/generate-keyframe`)
+      .expect(202);
+    const [kfDone] = await waitForJobs(project.id, [kfJobRes.body.id]);
+    expect(kfDone.status).toBe('completed');
+
+    project = (await request(app).get(`/api/projects/${project.id}`).expect(200)).body as Project;
+    const kfTake = project.scenes[0].shots[0].keyframeTakes[0];
+    expect(kfTake).toBeDefined();
+    const kfPath = resolveMediaFile(project.id, 'keyframes', kfTake.filename);
+    expect(fs.existsSync(kfPath)).toBe(true);
+    expect(fs.statSync(kfPath).size).toBeGreaterThan(5000);
+
+    // 3. Batch generate all mock clips
+    const batchRes = await request(app)
+      .post(`/api/projects/${project.id}/generate-all`)
+      .send({ kind: 'clips', onlyMissing: true })
+      .expect(202);
+    const clipJobIds = (batchRes.body.jobs as Job[]).map((j) => j.id);
+    expect(clipJobIds.length).toBeGreaterThanOrEqual(4);
+
+    const clipDone = await waitForJobs(project.id, clipJobIds, 120_000);
+    for (const j of clipDone) {
+      expect(j.status, j.error).toBe('completed');
+    }
+
+    project = (await request(app).get(`/api/projects/${project.id}`).expect(200)).body as Project;
+    for (const scene of project.scenes) {
+      for (const shot of scene.shots) {
+        const take = shot.clipTakes.find((t) => t.id === shot.activeClipTakeId);
+        expect(take).toBeDefined();
+        const clipPath = resolveMediaFile(project.id, 'clips', take!.filename);
+        const probe = await probeMedia(clipPath);
+        expect(probe.hasVideo).toBe(true);
+        expect(probe.videoCodec).toBe('h264');
+        expect(probe.width).toBe(1280);
+        expect(probe.height).toBe(720);
+      }
+    }
+
+    // 4. Assemble final MP4 with mixed transitions + burned-in lyrics
+    const assembleRes = await request(app)
+      .post(`/api/projects/${project.id}/assemble`)
+      .send({
+        resolution: '720p',
+        fps: 24,
+        burnLyrics: true,
+        includeTransitions: true,
+      })
+      .expect(202);
+    const [asmDone] = await waitForJobs(project.id, [assembleRes.body.id], 120_000);
+    expect(asmDone.status, asmDone.error).toBe('completed');
+
+    project = (await request(app).get(`/api/projects/${project.id}`).expect(200)).body as Project;
+    expect(project.renders).toHaveLength(1);
+    const render = project.renders[0];
+    const renderPath = resolveMediaFile(project.id, 'renders', render.filename);
+    const finalProbe = await probeMedia(renderPath);
+
+    expect(finalProbe.hasVideo).toBe(true);
+    expect(finalProbe.hasAudio).toBe(true);
+    expect(finalProbe.videoCodec).toBe('h264');
+    expect(finalProbe.audioCodec).toBe('aac');
+    expect(finalProbe.width).toBe(1280);
+    expect(finalProbe.height).toBe(720);
+    // Zero-drift invariant: output duration must match 24.0s test track within +/-0.25s!
+    expect(Math.abs(finalProbe.durationSec - 24.0)).toBeLessThanOrEqual(0.25);
+
+    // 5. Reject path traversal on media route
+    await request(app).get(`/media/${project.id}/renders/..%2Fproject.json`).expect(400);
+  }, 150_000);
+
+  it('extracts audio-only m4a and peaks when uploading an MP4 container', async () => {
+    const tmpMp4 = path.join(tempDataDir, 'sample.mp4');
+    await runFfmpeg([
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=black:s=320x240:d=4:r=24',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=4',
+      '-shortest',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '128k',
+      '-y',
+      tmpMp4,
+    ]);
+
+    const createRes = await request(app)
+      .post('/api/projects')
+      .send({ name: 'MP4 Audio Test' })
+      .expect(201);
+    const created = createRes.body as Project;
+
+    const audioRes = await request(app)
+      .post(`/api/projects/${created.id}/audio`)
+      .attach('audio', tmpMp4)
+      .expect(200);
+    const project = audioRes.body as Project;
+
+    expect(project.audio).not.toBeNull();
+    expect(project.audio!.durationSec).toBeCloseTo(4, 0);
+    expect(project.audio!.filename.endsWith('.m4a')).toBe(true);
+    expect(project.audio!.mimeType).toBe('audio/mp4');
+
+    const extractedPath = resolveMediaFile(project.id, 'audio', project.audio!.filename);
+    expect(fs.existsSync(extractedPath)).toBe(true);
+    const probed = await probeMedia(extractedPath);
+    expect(probed.hasAudio).toBe(true);
+    expect(probed.hasVideo).toBe(false);
+
+    const peaksRes = await request(app).get(`/api/projects/${project.id}/audio/peaks`).expect(200);
+    expect(peaksRes.body.peaks.length).toBe(1000);
+  }, 30_000);
+
+  it('exposes Whisper model catalog and returns actionable failure when selected model is not installed', async () => {
+    const catalogRes = await request(app).get('/api/whisper/models').expect(200);
+    expect(catalogRes.body.models).toHaveLength(6);
+    expect(typeof catalogRes.body.whisperCliAvailable).toBe('boolean');
+
+    // Create project with short audio
+    const tmpWav = path.join(tempDataDir, 'short-tr.wav');
+    await runFfmpeg([
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=4',
+      '-ac',
+      '2',
+      '-c:a',
+      'pcm_s16le',
+      '-y',
+      tmpWav,
+    ]);
+    const proj = (
+      await request(app).post('/api/projects').send({ name: 'Transcribe Test' }).expect(201)
+    ).body as Project;
+    await request(app).post(`/api/projects/${proj.id}/audio`).attach('audio', tmpWav).expect(200);
+
+    const jobRes = await request(app)
+      .post(`/api/projects/${proj.id}/transcribe`)
+      .send({ engine: 'local-whisper', whisperModelId: 'tiny', language: 'en' })
+      .expect(202);
+    const [done] = await waitForJobs(proj.id, [jobRes.body.id], 15_000);
+    expect(done.status).toBe('failed');
+    expect(done.error ?? '').toMatch(/not downloaded|whisper-cli is not installed/i);
+  });
+});

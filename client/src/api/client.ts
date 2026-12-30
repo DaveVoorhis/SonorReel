@@ -1,0 +1,257 @@
+import { useEffect, useState } from 'react';
+import type {
+  AssembleOptions,
+  AssetType,
+  AudioPeaks,
+  FxRatesPayload,
+  Job,
+  Project,
+  ProjectSummary,
+  ProviderId,
+  PublicSettings,
+  Scene,
+  StyleBible,
+  TranscriptionEngine,
+  TranscriptionRequest,
+  WhisperCatalogResponse,
+  WhisperModelId,
+  WhisperModelInfo,
+} from '@sonorreel/shared';
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data.error) msg = data.error;
+    } catch {
+      // ignore parse error
+    }
+    throw new Error(msg);
+  }
+  if (res.status === 204) return undefined as T;
+  return res.json() as Promise<T>;
+}
+
+export function mediaUrl(projectId: string, category: 'audio' | 'assets' | 'keyframes' | 'clips' | 'renders', filename: string, download = false): string {
+  const base = `/media/${encodeURIComponent(projectId)}/${category}/${encodeURIComponent(filename)}`;
+  return download ? `${base}?download=1` : base;
+}
+
+export function formatTime(sec: number): string {
+  const safe = Math.max(0, sec);
+  const mins = Math.floor(safe / 60);
+  const rem = safe - mins * 60;
+  const whole = Math.floor(rem);
+  const tenths = Math.floor((rem - whole) * 10);
+  return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenths}`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export const api = {
+  health: () => requestJson<{ ok: boolean; ffmpegVersion: string; dataDir: string }>('/api/health'),
+  getSettings: () => requestJson<PublicSettings>('/api/settings'),
+  updateSettings: (patch: {
+    activeProvider?: ProviderId;
+    geminiApiKey?: string;
+    clearGeminiApiKey?: boolean;
+    vertexProject?: string;
+    vertexLocation?: string;
+    preferVideoOnlyOnVertex?: boolean;
+    veoLiteModel?: string;
+    veoFastModel?: string;
+    veoStandardModel?: string;
+    imageModel?: string;
+    geminiTextModel?: string;
+    defaultTranscriptionEngine?: TranscriptionEngine;
+    defaultWhisperModel?: WhisperModelId;
+    displayCurrency?: string;
+    customFxRate?: number | null;
+  }) =>
+    requestJson<PublicSettings>('/api/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+
+  getFxRates: (refresh = false, currency?: string) => {
+    const params = new URLSearchParams();
+    if (refresh) params.set('refresh', '1');
+    if (currency) params.set('currency', currency);
+    const qs = params.toString();
+    return requestJson<FxRatesPayload>(`/api/fx/rates${qs ? `?${qs}` : ''}`);
+  },
+  getWhisperModels: () => requestJson<WhisperCatalogResponse>('/api/whisper/models'),
+  downloadWhisperModel: (id: WhisperModelId) =>
+    requestJson<WhisperModelInfo>(`/api/whisper/models/${encodeURIComponent(id)}/download`, {
+      method: 'POST',
+    }),
+  cancelWhisperModelDownload: (id: WhisperModelId) =>
+    requestJson<{ ok: boolean }>(`/api/whisper/models/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
+  deleteWhisperModel: (id: WhisperModelId) =>
+    requestJson<{ ok: boolean }>(`/api/whisper/models/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  transcribeProject: (projectId: string, req: TranscriptionRequest) =>
+    requestJson<Job>(`/api/projects/${encodeURIComponent(projectId)}/transcribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    }),
+
+  listProjects: () => requestJson<ProjectSummary[]>('/api/projects'),
+  getProject: (id: string) => requestJson<Project>(`/api/projects/${encodeURIComponent(id)}`),
+  createProject: (name: string) =>
+    requestJson<Project>('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+  updateProject: (id: string, patch: { name?: string; styleBible?: Partial<StyleBible> }) =>
+    requestJson<Project>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  deleteProject: (id: string) =>
+    requestJson<void>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  uploadAudio: (projectId: string, file: File) => {
+    const fd = new FormData();
+    fd.append('audio', file);
+    return requestJson<Project>(`/api/projects/${encodeURIComponent(projectId)}/audio`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  getPeaks: (projectId: string) =>
+    requestJson<AudioPeaks>(`/api/projects/${encodeURIComponent(projectId)}/audio/peaks`),
+
+  uploadAsset: (projectId: string, opts: { file: File; name: string; type: AssetType; description: string }) => {
+    const fd = new FormData();
+    fd.append('image', opts.file);
+    fd.append('name', opts.name);
+    fd.append('type', opts.type);
+    fd.append('description', opts.description);
+    return requestJson<Project>(`/api/projects/${encodeURIComponent(projectId)}/assets`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  deleteAsset: (projectId: string, assetId: string) =>
+    requestJson<Project>(`/api/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}`, {
+      method: 'DELETE',
+    }),
+
+  saveScenes: (projectId: string, scenes: Scene[]) =>
+    requestJson<Project>(`/api/projects/${encodeURIComponent(projectId)}/scenes`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scenes }),
+    }),
+  importLyrics: (projectId: string, mode: 'lrc' | 'plain', text: string) =>
+    requestJson<Project>(`/api/projects/${encodeURIComponent(projectId)}/scenes/import-lyrics`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, text }),
+    }),
+  enhanceScene: (projectId: string, sceneId: string) =>
+    requestJson<{ description: string; mood: string; usedGemini: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}/enhance`,
+      { method: 'POST' },
+    ),
+
+  updateShot: (
+    projectId: string,
+    shotId: string,
+    patch: {
+      promptOverride?: string;
+      continuityMode?: 'independent' | 'last-frame';
+      activeKeyframeTakeId?: string;
+      activeClipTakeId?: string;
+      lipSyncMode?: 'none' | 'vocal-pass';
+    },
+  ) =>
+    requestJson<Project>(`/api/projects/${encodeURIComponent(projectId)}/shots/${encodeURIComponent(shotId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  generateKeyframe: (projectId: string, shotId: string) =>
+    requestJson<Job>(
+      `/api/projects/${encodeURIComponent(projectId)}/shots/${encodeURIComponent(shotId)}/generate-keyframe`,
+      { method: 'POST' },
+    ),
+  generateClip: (projectId: string, shotId: string) =>
+    requestJson<Job>(
+      `/api/projects/${encodeURIComponent(projectId)}/shots/${encodeURIComponent(shotId)}/generate-clip`,
+      { method: 'POST' },
+    ),
+  generateAll: (projectId: string, kind: 'keyframes' | 'clips', onlyMissing = true) =>
+    requestJson<{ jobs: Job[]; count: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/generate-all`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, onlyMissing }),
+      },
+    ),
+  assemble: (projectId: string, options: AssembleOptions) =>
+    requestJson<Job>(`/api/projects/${encodeURIComponent(projectId)}/assemble`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(options),
+    }),
+  listJobs: (projectId: string) =>
+    requestJson<Job[]>(`/api/projects/${encodeURIComponent(projectId)}/jobs`),
+  cancelJob: (jobId: string) =>
+    requestJson<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' }),
+};
+
+export function useProjectEvents(
+  projectId: string | null,
+  onJob: (job: Job) => void,
+  onProjectChanged: () => void,
+): boolean {
+  const [connected, setConnected] = useState(false);
+
+  useEffect(() => {
+    if (!projectId) {
+      setConnected(false);
+      return;
+    }
+
+    const es = new EventSource(`/api/projects/${encodeURIComponent(projectId)}/events`);
+
+    es.addEventListener('connected', () => setConnected(true));
+    es.addEventListener('job', (evt) => {
+      try {
+        const job = JSON.parse((evt as MessageEvent).data) as Job;
+        onJob(job);
+      } catch {
+        // ignore malformed event
+      }
+    });
+    es.addEventListener('project', () => {
+      onProjectChanged();
+    });
+    es.onerror = () => {
+      setConnected(false);
+    };
+
+    return () => {
+      es.close();
+      setConnected(false);
+    };
+  }, [projectId, onJob, onProjectChanged]);
+
+  return connected;
+}

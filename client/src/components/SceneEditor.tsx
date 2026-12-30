@@ -1,0 +1,645 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Film,
+  Image as ImageIcon,
+  Loader2,
+  Maximize2,
+  Sparkles,
+  Wand2,
+} from 'lucide-react';
+import {
+  composeShotPrompt,
+  estimateShotCost,
+  formatMoney,
+  type CameraMove,
+  type CurrencyDisplayConfig,
+  type Job,
+  type Project,
+  type ProviderId,
+  type Scene,
+  type Shot,
+  type TransitionType,
+  type VeoTier,
+} from '@sonorreel/shared';
+import { formatTime } from '../api/client';
+import { SceneTextZoomModal, type SceneTextField } from './SceneTextZoomModal';
+
+const CAMERA_OPTIONS: Array<{ value: CameraMove; label: string }> = [
+  { value: 'static', label: 'Static Tripod' },
+  { value: 'slow-push-in', label: 'Slow Push-In' },
+  { value: 'slow-pull-out', label: 'Slow Pull-Out' },
+  { value: 'pan-left', label: 'Pan Left' },
+  { value: 'pan-right', label: 'Pan Right' },
+  { value: 'tracking', label: 'Tracking Shot' },
+  { value: 'orbit', label: 'Orbital Arc' },
+  { value: 'handheld', label: 'Handheld' },
+  { value: 'aerial-crane', label: 'Aerial Crane' },
+];
+
+const TRANSITION_OPTIONS: Array<{ value: TransitionType; label: string }> = [
+  { value: 'cut', label: 'Hard Cut' },
+  { value: 'crossfade', label: 'Crossfade' },
+  { value: 'fade-black', label: 'Fade to Black' },
+  { value: 'wipe-left', label: 'Wipe Left' },
+  { value: 'dissolve', label: 'Dissolve' },
+];
+
+interface SceneEditorProps {
+  project: Project;
+  scene: Scene;
+  sceneIndex: number;
+  selectedShotId: string | null;
+  provider: ProviderId;
+  currencyConfig: CurrencyDisplayConfig;
+  jobs: Job[];
+  onSelectShot: (shotId: string) => void;
+  onUpdateScene: (scene: Scene) => void | Promise<void>;
+  onEnhanceScene: (sceneId: string) => Promise<string | null>;
+  onGenerateKeyframe: (shotId: string) => void;
+  onGenerateClip: (shotId: string) => void;
+  onSelectTake: (shotId: string, kind: 'keyframe' | 'clip', takeId: string) => void;
+  onUpdateShot: (shotId: string, patch: { promptOverride?: string; continuityMode?: 'independent' | 'last-frame' }) => void;
+}
+
+export const SceneEditor: React.FC<SceneEditorProps> = ({
+  project,
+  scene,
+  sceneIndex,
+  selectedShotId,
+  provider,
+  currencyConfig,
+  jobs,
+  onSelectShot,
+  onUpdateScene,
+  onEnhanceScene,
+  onGenerateKeyframe,
+  onGenerateClip,
+  onSelectTake,
+  onUpdateShot,
+}) => {
+  const [draft, setDraft] = useState<Scene>(scene);
+  const draftRef = useRef<Scene>(draft);
+  draftRef.current = draft;
+  const [enhancing, setEnhancing] = useState(false);
+  const [expandedPromptShotId, setExpandedPromptShotId] = useState<string | null>(null);
+  const [zoomedField, setZoomedField] = useState<SceneTextField | null>(null);
+
+  useEffect(() => {
+    setDraft(scene);
+  }, [scene]);
+
+  useEffect(() => {
+    setZoomedField(null);
+  }, [scene.id]);
+
+  const commit = (next: Scene) => {
+    draftRef.current = next;
+    setDraft(next);
+    return onUpdateScene(next);
+  };
+
+  const commitField = async (field: SceneTextField, value: string) => {
+    const next: Scene = { ...draftRef.current, [field]: value };
+    await commit(next);
+  };
+
+  const toggleAsset = (assetId: string) => {
+    const exists = draft.assetIds.includes(assetId);
+    let nextIds: string[];
+    if (exists) {
+      nextIds = draft.assetIds.filter((id) => id !== assetId);
+    } else if (draft.assetIds.length >= 3) {
+      nextIds = [...draft.assetIds.slice(1), assetId];
+    } else {
+      nextIds = [...draft.assetIds, assetId];
+    }
+    commit({ ...draft, assetIds: nextIds });
+  };
+
+  const activeJobsByShot = useMemo(() => {
+    const map = new Map<string, Job>();
+    for (const j of jobs) {
+      if ((j.status === 'queued' || j.status === 'running') && j.shotId) {
+        map.set(j.shotId, j);
+      }
+    }
+    return map;
+  }, [jobs]);
+
+  const handleEnhance = async (): Promise<string | null> => {
+    setEnhancing(true);
+    try {
+      return await onEnhanceScene(scene.id);
+    } finally {
+      setEnhancing(false);
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
+      {/* Scene header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <span className="inline-flex h-6 items-center rounded-md bg-amber-500/20 px-2 text-[11px] font-bold font-mono-time text-amber-300">
+            SCENE {sceneIndex + 1}
+          </span>
+          <input
+            type="text"
+            value={draft.title}
+            onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+            onBlur={() => commit(draft)}
+            aria-label="Scene title"
+            className="w-56 rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-base font-semibold text-white outline-none transition hover:border-[#2a3040] focus:border-indigo-500 focus:bg-[#1c202c]"
+          />
+        </div>
+
+        <div className="flex items-center gap-2 text-xs font-mono-time text-slate-400">
+          <label className="flex items-center gap-1">
+            <span>In</span>
+            <input
+              type="number"
+              step="0.1"
+              min={0}
+              value={draft.startSec}
+              onChange={(e) => setDraft({ ...draft, startSec: Number(e.target.value) })}
+              onBlur={() => commit(draft)}
+              className="w-16 rounded-md border border-[#2a3040] bg-[#0b0d12] px-1.5 py-1 text-xs text-slate-100 outline-none focus:border-amber-500"
+            />
+          </label>
+          <span>→</span>
+          <label className="flex items-center gap-1">
+            <span>Out</span>
+            <input
+              type="number"
+              step="0.1"
+              min={draft.startSec + 0.5}
+              value={draft.endSec}
+              onChange={(e) => setDraft({ ...draft, endSec: Number(e.target.value) })}
+              onBlur={() => commit(draft)}
+              className="w-16 rounded-md border border-[#2a3040] bg-[#0b0d12] px-1.5 py-1 text-xs text-slate-100 outline-none focus:border-amber-500"
+            />
+          </label>
+          <span className="rounded bg-[#1c202c] px-1.5 py-1 text-[11px] text-amber-300">
+            {(draft.endSec - draft.startSec).toFixed(1)}s
+          </span>
+        </div>
+      </div>
+
+      {/* Main scene annotation grid */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor={`scene-lyrics-${scene.id}`}
+              className="text-[11px] font-medium uppercase tracking-wider text-slate-400"
+            >
+              Lyrics in Scene
+            </label>
+            <button
+              type="button"
+              onClick={() => setZoomedField('lyrics')}
+              title="Expand Lyrics in Scene"
+              aria-label="Expand Lyrics in Scene"
+              className="inline-flex items-center gap-1 rounded-md border border-[#2a3040] bg-[#141720] px-1.5 py-0.5 text-[11px] font-medium text-slate-400 transition hover:border-amber-500/50 hover:text-amber-200"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span>Expand</span>
+            </button>
+          </div>
+          <textarea
+            id={`scene-lyrics-${scene.id}`}
+            rows={3}
+            value={draft.lyrics}
+            onChange={(e) => setDraft({ ...draft, lyrics: e.target.value })}
+            onBlur={() => {
+              if (draft.lyrics !== scene.lyrics) void commit(draft);
+            }}
+            placeholder="Paste lyrics sung during this segment…"
+            className="w-full resize-none rounded-xl border border-[#2a3040] bg-[#0b0d12] px-3 py-2 text-xs leading-relaxed text-amber-100 placeholder-slate-600 outline-none focus:border-amber-500/70"
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor={`scene-description-${scene.id}`}
+              className="text-[11px] font-medium uppercase tracking-wider text-slate-400"
+            >
+              Visual Scene Description
+            </label>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleEnhance}
+                disabled={enhancing}
+                className="inline-flex items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-300 transition hover:bg-indigo-500/25 disabled:opacity-50"
+              >
+                {enhancing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                AI Enhance
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoomedField('description')}
+                title="Expand Visual Scene Description"
+                aria-label="Expand Visual Scene Description"
+                className="inline-flex items-center gap-1 rounded-md border border-[#2a3040] bg-[#141720] px-1.5 py-0.5 text-[11px] font-medium text-slate-400 transition hover:border-indigo-500/50 hover:text-indigo-200"
+              >
+                <Maximize2 className="h-3 w-3" />
+                <span>Expand</span>
+              </button>
+            </div>
+          </div>
+          <textarea
+            id={`scene-description-${scene.id}`}
+            rows={3}
+            value={draft.description}
+            onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+            onBlur={() => {
+              if (draft.description !== scene.description) void commit(draft);
+            }}
+            placeholder="Describe subject action, environment, lighting, framing…"
+            className="w-full resize-none rounded-xl border border-[#2a3040] bg-[#0b0d12] px-3 py-2 text-xs leading-relaxed text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500"
+          />
+        </div>
+      </div>
+
+      {/* Controls row */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <label className="flex flex-col gap-1">
+          <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Mood / Lighting</span>
+          <input
+            type="text"
+            value={draft.mood}
+            onChange={(e) => setDraft({ ...draft, mood: e.target.value })}
+            onBlur={() => commit(draft)}
+            placeholder="e.g. cyan rain noir"
+            className="rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
+          />
+        </label>
+
+        <label className="flex flex-col gap-1">
+          <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Camera Move</span>
+          <select
+            value={draft.cameraMove}
+            onChange={(e) => commit({ ...draft, cameraMove: e.target.value as CameraMove })}
+            className="rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
+          >
+            {CAMERA_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="flex flex-col gap-1">
+          <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Transition In</span>
+          <div className="flex gap-1.5">
+            <select
+              value={draft.transitionIn}
+              onChange={(e) => {
+                const t = e.target.value as TransitionType;
+                commit({
+                  ...draft,
+                  transitionIn: t,
+                  transitionDurationSec: t === 'cut' ? 0 : draft.transitionDurationSec || 0.6,
+                });
+              }}
+              className="min-w-0 flex-1 rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
+            >
+              {TRANSITION_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            {draft.transitionIn !== 'cut' && (
+              <input
+                type="number"
+                min={0.2}
+                max={2}
+                step={0.1}
+                value={draft.transitionDurationSec}
+                onChange={(e) => setDraft({ ...draft, transitionDurationSec: Number(e.target.value) })}
+                onBlur={() => commit(draft)}
+                title="Transition duration (seconds)"
+                className="w-12 rounded-lg border border-[#2a3040] bg-[#0b0d12] px-1.5 py-1.5 text-center text-xs font-mono-time text-slate-100 outline-none"
+              />
+            )}
+          </div>
+        </label>
+
+        <label className="flex flex-col gap-1">
+          <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Model Tier</span>
+          <select
+            value={draft.tierOverride ?? ''}
+            onChange={(e) =>
+              commit({
+                ...draft,
+                tierOverride: e.target.value ? (e.target.value as VeoTier) : null,
+              })
+            }
+            className="rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
+          >
+            <option value="">Default ({project.styleBible.defaultTier})</option>
+            <option value="lite">Veo 3.1 Lite</option>
+            <option value="fast">Veo 3.1 Fast</option>
+            <option value="standard">Veo 3.1 Standard</option>
+          </select>
+        </label>
+      </div>
+
+      {/* Reference Assets + Continuity */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#2a3040] bg-[#141720] px-3 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+            Cast & Refs (max 3):
+          </span>
+          {project.assets.length === 0 ? (
+            <span className="text-xs text-slate-500">Add references in Style & Cast tab</span>
+          ) : (
+            project.assets.map((asset) => {
+              const active = draft.assetIds.includes(asset.id);
+              return (
+                <button
+                  key={asset.id}
+                  type="button"
+                  onClick={() => toggleAsset(asset.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                    active
+                      ? 'border-indigo-400 bg-indigo-500/20 text-indigo-100'
+                      : 'border-[#2a3040] bg-[#1c202c] text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {active && <Check className="h-3 w-3 text-indigo-300" />}
+                  {asset.name}
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+          <input
+            type="checkbox"
+            checked={draft.continuityFromPrevious}
+            onChange={(e) => commit({ ...draft, continuityFromPrevious: e.target.checked })}
+            className="h-3.5 w-3.5 rounded accent-amber-500"
+          />
+          Continue from previous scene&apos;s last frame
+        </label>
+      </div>
+
+      {/* Shots Strip */}
+      <div className="flex flex-col gap-2.5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+            Planned Shots ({scene.shots.length})
+          </h3>
+          <span className="text-[11px] text-slate-500">
+            Auto-split into Veo 4s / 6s / 8s segments matching scene length
+          </span>
+        </div>
+
+        <div className="flex flex-col gap-2.5">
+          {scene.shots.map((shot: Shot) => {
+            const isSelected = shot.id === selectedShotId;
+            const job = activeJobsByShot.get(shot.id);
+            const activeCost = estimateShotCost(shot, scene, project, provider);
+            const veoEstCost = estimateShotCost(shot, scene, project, 'veo-vertex');
+            const composed = composeShotPrompt(project, scene, shot);
+            const isExpanded = expandedPromptShotId === shot.id;
+            const hasClip = Boolean(
+              shot.activeClipTakeId && shot.clipTakes.some((t) => t.id === shot.activeClipTakeId),
+            );
+            const hasKf = Boolean(
+              shot.activeKeyframeTakeId && shot.keyframeTakes.some((t) => t.id === shot.activeKeyframeTakeId),
+            );
+
+            return (
+              <div
+                key={shot.id}
+                onClick={() => onSelectShot(shot.id)}
+                className={`cursor-pointer rounded-xl border p-3 transition ${
+                  isSelected
+                    ? 'border-amber-400/80 bg-[#1a1f2e] shadow-md shadow-black/30'
+                    : 'border-[#2a3040] bg-[#141720] hover:border-slate-500'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-[#0b0d12] px-2 py-0.5 text-[11px] font-bold font-mono-time text-slate-100">
+                      Shot {shot.index + 1}
+                    </span>
+                    <span className="text-xs font-mono-time text-slate-300">
+                      {shot.targetDurationSec.toFixed(1)}s target
+                      <span className="text-slate-500"> (Veo {shot.requestDurationSec}s)</span>
+                    </span>
+                    {hasClip ? (
+                      <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                        Clip Ready
+                      </span>
+                    ) : hasKf ? (
+                      <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                        Keyframe Ready
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-slate-700/50 px-2 py-0.5 text-[10px] font-medium text-slate-400">
+                        Pending
+                      </span>
+                    )}
+                    {shot.stale && (
+                      <span
+                        title="Scene timing changed since this shot was generated"
+                        className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-amber-300"
+                      >
+                        <AlertTriangle className="h-3 w-3" /> Resized
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-mono-time text-slate-400">
+                      {provider === 'mock'
+                        ? `${formatMoney(0, currencyConfig)} (Veo ${formatMoney(veoEstCost.costUsd, currencyConfig)})`
+                        : formatMoney(activeCost.costUsd, currencyConfig)}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onGenerateKeyframe(shot.id);
+                      }}
+                      disabled={Boolean(job)}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#2a3040] bg-[#1c202c] px-2.5 text-[11px] font-medium text-slate-200 transition hover:border-amber-500/60 hover:text-amber-200 disabled:opacity-45"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      Gen Keyframe
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onGenerateClip(shot.id);
+                      }}
+                      disabled={Boolean(job)}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 text-[11px] font-medium text-white transition hover:bg-indigo-500 disabled:opacity-45"
+                    >
+                      {job ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Film className="h-3.5 w-3.5" />
+                      )}
+                      {job ? `${Math.round(job.progress * 100)}%` : 'Gen Clip'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Live job progress bar */}
+                {job && (
+                  <div className="mt-2">
+                    <div className="mb-1 flex justify-between text-[10px] text-indigo-300">
+                      <span>{job.message}</span>
+                      <span className="font-mono-time">{Math.round(job.progress * 100)}%</span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#0b0d12]">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-amber-400 transition-all duration-200"
+                        style={{ width: `${Math.max(4, Math.round(job.progress * 100))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Takes Switcher */}
+                {(shot.keyframeTakes.length > 0 || shot.clipTakes.length > 0) && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-3 border-t border-[#2a3040]/70 pt-2">
+                    {shot.keyframeTakes.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="mr-1 text-[10px] text-slate-500">Keyframes:</span>
+                        {shot.keyframeTakes.map((t, idx) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectTake(shot.id, 'keyframe', t.id);
+                            }}
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                              t.id === shot.activeKeyframeTakeId
+                                ? 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/60'
+                                : 'bg-[#0b0d12] text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            KF {idx + 1}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {shot.clipTakes.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="mr-1 text-[10px] text-slate-500">Clips:</span>
+                        {shot.clipTakes.map((t, idx) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectTake(shot.id, 'clip', t.id);
+                            }}
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                              t.id === shot.activeClipTakeId
+                                ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/60'
+                                : 'bg-[#0b0d12] text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            Take {idx + 1}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Expandable composed prompt preview & override */}
+                <div className="mt-2 flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setExpandedPromptShotId(isExpanded ? null : shot.id);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 transition hover:text-slate-200"
+                  >
+                    <Wand2 className="h-3 w-3" />
+                    Composed Prompt
+                    {isExpanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                  </button>
+                  <label
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex cursor-pointer items-center gap-1.5 text-[10px] text-slate-400"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={shot.continuityMode === 'last-frame'}
+                      onChange={(e) =>
+                        onUpdateShot(shot.id, {
+                          continuityMode: e.target.checked ? 'last-frame' : 'independent',
+                        })
+                      }
+                      className="h-3 w-3 accent-amber-500"
+                    />
+                    Chain from prev shot
+                  </label>
+                </div>
+
+                {isExpanded && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="mt-2 flex flex-col gap-2 rounded-lg border border-[#2a3040] bg-[#0b0d12] p-2.5 text-[11px]"
+                  >
+                    <p className="leading-relaxed text-slate-300">{composed.prompt}</p>
+                    {composed.negativePrompt && (
+                      <p className="text-slate-500">
+                        <span className="font-semibold text-slate-400">Negative:</span> {composed.negativePrompt}
+                      </p>
+                    )}
+                    <input
+                      type="text"
+                      defaultValue={shot.promptOverride ?? ''}
+                      onBlur={(e) => onUpdateShot(shot.id, { promptOverride: e.target.value })}
+                      placeholder="Optional per-shot visual override…"
+                      className="rounded-md border border-[#2a3040] bg-[#141720] px-2 py-1 text-[11px] text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {zoomedField !== null && (
+        <SceneTextZoomModal
+          field={zoomedField}
+          sceneNumber={sceneIndex + 1}
+          sceneTitle={draft.title}
+          timeRangeLabel={`${formatTime(draft.startSec)}–${formatTime(draft.endSec)}`}
+          lyricsValue={draft.lyrics}
+          descriptionValue={draft.description}
+          enhancing={enhancing}
+          onChangeField={setZoomedField}
+          onCommitField={commitField}
+          onEnhance={handleEnhance}
+          onClose={() => setZoomedField(null)}
+        />
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,70 @@
+# Dependencies
+node_modules/
+
+# Build outputs & caches
+dist/
+dist-ssr/
+build/
+out/
+*.tsbuildinfo
+.vite/
+.cache/
+.parcel-cache/
+.eslintcache
+
+# Test & coverage outputs
+coverage/
+.nyc_output/
+.vitest/
+
+# Runtime app data, local Whisper models & user media
+/data/
+/models/
+ggml-*.bin
+*.bin.part
+*.gguf
+*.ggml
+*.onnx
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.mlmodel
+*.mlpackage/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# Logs & temporary files
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.tmp
+*.temp
+*.tgz
+
+# IntelliJ IDEA / JetBrains IDEs
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Other editors / IDEs
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+ehthumbs.db
+Desktop.ini
