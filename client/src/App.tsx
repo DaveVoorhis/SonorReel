@@ -4,6 +4,8 @@ import {
   estimateProjectCost,
   resolveCurrencyRate,
   type AssembleOptions,
+  type AssetRef,
+  type AssetScope,
   type AssetType,
   type AudioPeaks,
   type FxRatesPayload,
@@ -32,6 +34,7 @@ import { TranscribeModal } from './components/TranscribeModal';
 export function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [activeProject, setActiveProject] = useState<Project | null>(null);
+  const [sharedAssets, setSharedAssets] = useState<AssetRef[]>([]);
   const [peaks, setPeaks] = useState<AudioPeaks | null>(null);
   const [settings, setSettings] = useState<PublicSettings | null>(null);
   const [fxRates, setFxRates] = useState<FxRatesPayload | null>(null);
@@ -118,12 +121,28 @@ export function App() {
     }
   }, [showError]);
 
+  const refreshSharedAssets = useCallback(async () => {
+    try {
+      const list = await api.listSharedAssets();
+      setSharedAssets(list);
+      return list;
+    } catch (err) {
+      showError(err);
+      return [];
+    }
+  }, [showError]);
+
   useEffect(() => {
     void (async () => {
       try {
-        const [s, list] = await Promise.all([api.getSettings(), api.listProjects()]);
+        const [s, list, shared] = await Promise.all([
+          api.getSettings(),
+          api.listProjects(),
+          api.listSharedAssets(),
+        ]);
         setSettings(s);
         setProjects(list);
+        setSharedAssets(shared);
         api
           .getFxRates(false, s.displayCurrency !== 'USD' ? s.displayCurrency : undefined)
           .then(setFxRates)
@@ -161,8 +180,9 @@ export function App() {
       activeProjectRef.current = proj;
       setActiveProject(proj);
       void refreshProjectsList();
+      void refreshSharedAssets();
     });
-  }, [refreshProjectsList]);
+  }, [refreshProjectsList, refreshSharedAssets]);
 
   useProjectEvents(activeProject?.id ?? null, handleJobEvent, handleProjectChanged);
 
@@ -583,6 +603,7 @@ export function App() {
               {selectedScene ? (
                 <SceneEditor
                   project={activeProject}
+                  sharedAssets={sharedAssets}
                   scene={selectedScene}
                   sceneIndex={activeProject.scenes.findIndex((s) => s.id === selectedScene.id)}
                   selectedShotId={selectedShot?.id ?? null}
@@ -662,21 +683,124 @@ export function App() {
         <main className="flex-1 overflow-y-auto">
           <StyleCastView
             project={activeProject}
+            sharedAssets={sharedAssets}
             currencyConfig={currencyConfig}
             onSaveStyleBible={async (patch: Partial<StyleBible>) => {
               const updated = await api.updateProject(activeProject.id, { styleBible: patch });
               setActiveProject(updated);
               showInfo('Style Bible saved.');
             }}
-            onUploadAsset={async (opts: { file: File; name: string; type: AssetType; description: string }) => {
-              const updated = await api.uploadAsset(activeProject.id, opts);
-              setActiveProject(updated);
-              showInfo(`Added reference "${opts.name}".`);
+            onAddAsset={async (opts: {
+              scope: AssetScope;
+              file?: File | null;
+              name: string;
+              type: AssetType;
+              description: string;
+            }) => {
+              try {
+                if (opts.scope === 'shared') {
+                  await api.createSharedAsset({
+                    file: opts.file,
+                    name: opts.name,
+                    type: opts.type,
+                    description: opts.description,
+                  });
+                  await refreshSharedAssets();
+                  showInfo(`Added shared reference "${opts.name}".`);
+                } else {
+                  const updated = await api.uploadAsset(activeProject.id, {
+                    file: opts.file,
+                    name: opts.name,
+                    type: opts.type,
+                    description: opts.description,
+                  });
+                  activeProjectRef.current = updated;
+                  setActiveProject(updated);
+                  showInfo(`Added reference "${opts.name}".`);
+                }
+              } catch (err) {
+                showError(err);
+                throw err;
+              }
             }}
-            onDeleteAsset={async (assetId: string) => {
-              const updated = await api.deleteAsset(activeProject.id, assetId);
-              setActiveProject(updated);
-              showInfo('Reference asset deleted.');
+            onUpdateAsset={async (asset, patch) => {
+              try {
+                if (asset.scope === 'shared') {
+                  await api.updateSharedAsset(asset.id, patch);
+                  await refreshSharedAssets();
+                  const freshProj = await api.getProject(activeProject.id);
+                  activeProjectRef.current = freshProj;
+                  setActiveProject(freshProj);
+                  showInfo(`Updated shared reference "${patch.name}".`);
+                } else {
+                  const updated = await api.updateAsset(activeProject.id, asset.id, patch);
+                  activeProjectRef.current = updated;
+                  setActiveProject(updated);
+                  showInfo(`Updated reference "${patch.name}".`);
+                }
+              } catch (err) {
+                showError(err);
+                throw err;
+              }
+            }}
+            onGenerateAssetImage={async (asset) => {
+              try {
+                if (asset.scope === 'shared') {
+                  await api.generateSharedAssetImage(asset.id, activeProject.id);
+                  await refreshSharedAssets();
+                  const freshProj = await api.getProject(activeProject.id);
+                  activeProjectRef.current = freshProj;
+                  setActiveProject(freshProj);
+                  showInfo(`Generated reference image for "${asset.name}".`);
+                } else {
+                  const res = await api.generateAssetImage(activeProject.id, asset.id);
+                  activeProjectRef.current = res.project;
+                  setActiveProject(res.project);
+                  showInfo(`Generated reference image for "${asset.name}".`);
+                }
+              } catch (err) {
+                showError(err);
+              }
+            }}
+            onShareAsset={async (assetId: string) => {
+              try {
+                const res = await api.shareAsset(activeProject.id, assetId);
+                activeProjectRef.current = res.project;
+                setActiveProject(res.project);
+                await refreshSharedAssets();
+                showInfo(`Shared "${res.sharedAsset.name}" across all projects.`);
+              } catch (err) {
+                showError(err);
+              }
+            }}
+            onCopySharedAsset={async (sharedAssetId: string) => {
+              try {
+                const res = await api.copySharedAssetToProject(activeProject.id, sharedAssetId);
+                activeProjectRef.current = res.project;
+                setActiveProject(res.project);
+                showInfo(`Copied "${res.asset.name}" into this project.`);
+              } catch (err) {
+                showError(err);
+              }
+            }}
+            onDeleteAsset={async (asset) => {
+              try {
+                if (asset.scope === 'shared') {
+                  await api.deleteSharedAsset(asset.id);
+                  await refreshSharedAssets();
+                  const freshProj = await api.getProject(activeProject.id);
+                  activeProjectRef.current = freshProj;
+                  setActiveProject(freshProj);
+                  showInfo(`Deleted shared reference "${asset.name}".`);
+                } else {
+                  const updated = await api.deleteAsset(activeProject.id, asset.id);
+                  activeProjectRef.current = updated;
+                  setActiveProject(updated);
+                  showInfo(`Deleted reference "${asset.name}".`);
+                }
+              } catch (err) {
+                showError(err);
+              }
             }}
           />
         </main>
@@ -735,6 +859,7 @@ export function App() {
       {showTranscribeModal && activeProject && (
         <TranscribeModal
           project={activeProject}
+          sharedAssets={sharedAssets}
           settings={settings}
           jobs={jobs}
           onClose={() => setShowTranscribeModal(false)}

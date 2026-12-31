@@ -395,4 +395,141 @@ describe('SonorReel API end-to-end (Mock Studio)', () => {
     expect(take.promptUsed).toContain('Brand new revised scene wording.');
     expect(take.promptUsed).not.toContain('Old stale scene wording');
   });
+
+  it('supports text-only, editable, image-generated, and cross-project shared cast assets', async () => {
+    // 1. Create Project A with a 6s scene
+    const projA = (await request(app).post('/api/projects').send({ name: 'Cast Project A' }).expect(201)).body as Project;
+    await request(app)
+      .put(`/api/projects/${projA.id}/scenes`)
+      .send({
+        scenes: [
+          {
+            id: 'sc-cast-a',
+            title: 'Opening',
+            startSec: 0,
+            endSec: 6,
+            lyrics: '',
+            description: 'Head Potter enters the workshop',
+            mood: 'Warm sepia',
+            cameraMove: 'static',
+            transitionIn: 'cut',
+            transitionDurationSec: 0,
+            tierOverride: null,
+            assetIds: [],
+            continuityFromPrevious: false,
+          },
+        ],
+      })
+      .expect(200);
+
+    // Add text-only character (no image uploaded!)
+    const addedRes = await request(app)
+      .post(`/api/projects/${projA.id}/assets`)
+      .send({
+        name: 'Head Potter',
+        type: 'character',
+        description: 'Wears a teacup hat',
+      })
+      .expect(201);
+    const addedProj = addedRes.body as Project;
+    expect(addedProj.assets).toHaveLength(1);
+    const assetId = addedProj.assets[0].id;
+    expect(addedProj.assets[0].filename).toBeUndefined();
+
+    // Attach text-only character: 720p 6s shot must NOT be locked to 8s
+    const attachedRes = await request(app)
+      .put(`/api/projects/${projA.id}/scenes`)
+      .send({
+        scenes: [{ ...addedProj.scenes[0], assetIds: [assetId] }],
+      })
+      .expect(200);
+    expect(attachedRes.body.scenes[0].assetIds).toEqual([assetId]);
+    expect(attachedRes.body.scenes[0].shots[0].requestDurationSec).toBe(6);
+
+    // 2. Edit character traits via PATCH
+    const patchedRes = await request(app)
+      .patch(`/api/projects/${projA.id}/assets/${assetId}`)
+      .send({ description: 'Wears an upside-down teacup hat and dish-patterned robe' })
+      .expect(200);
+    expect(patchedRes.body.assets[0].description).toBe(
+      'Wears an upside-down teacup hat and dish-patterned robe',
+    );
+
+    // 3. Generate reference image via Mock Studio ($0) -> shot now locks to 8s
+    const genRes = await request(app)
+      .post(`/api/projects/${projA.id}/assets/${assetId}/generate-image`)
+      .expect(200);
+    expect(genRes.body.asset.filename).toBeTruthy();
+    expect(genRes.body.project.scenes[0].shots[0].requestDurationSec).toBe(8);
+    const projImgPath = resolveMediaFile(projA.id, 'assets', genRes.body.asset.filename);
+    expect(fs.existsSync(projImgPath)).toBe(true);
+
+    // 4. Share asset across all projects (preserves exact ID & scene link)
+    const shareRes = await request(app)
+      .post(`/api/projects/${projA.id}/assets/${assetId}/share`)
+      .expect(200);
+    expect(shareRes.body.project.assets).toHaveLength(0);
+    expect(shareRes.body.project.scenes[0].assetIds).toEqual([assetId]);
+    expect(shareRes.body.sharedAsset.id).toBe(assetId);
+    expect(shareRes.body.sharedAsset.scope).toBe('shared');
+    const sharedFilename = shareRes.body.sharedAsset.filename as string;
+    expect(sharedFilename).toBeTruthy();
+
+    const libRes = await request(app).get('/api/library/assets').expect(200);
+    expect(libRes.body.some((a: { id: string }) => a.id === assetId)).toBe(true);
+    await request(app).get(`/media/library/${encodeURIComponent(sharedFilename)}`).expect(200);
+
+    // 5. Create Project B, attach shared asset ID, generate keyframe, check promptUsed
+    const projB = (await request(app).post('/api/projects').send({ name: 'Cast Project B' }).expect(201)).body as Project;
+    const projBScenes = (
+      await request(app)
+        .put(`/api/projects/${projB.id}/scenes`)
+        .send({
+          scenes: [
+            {
+              id: 'sc-cast-b',
+              title: 'Cameo',
+              startSec: 0,
+              endSec: 6,
+              lyrics: '',
+              description: 'Head Potter visits the garden',
+              mood: 'Daylight',
+              cameraMove: 'static',
+              transitionIn: 'cut',
+              transitionDurationSec: 0,
+              tierOverride: null,
+              assetIds: [assetId],
+              continuityFromPrevious: false,
+            },
+          ],
+        })
+        .expect(200)
+    ).body as Project;
+    expect(projBScenes.scenes[0].shots[0].requestDurationSec).toBe(8);
+
+    const kfJobRes = await request(app)
+      .post(`/api/projects/${projB.id}/shots/${projBScenes.scenes[0].shots[0].id}/generate-keyframe`)
+      .expect(202);
+    const [kfDone] = await waitForJobs(projB.id, [kfJobRes.body.id], 30_000);
+    expect(kfDone.status, kfDone.error).toBe('completed');
+
+    const freshB = (await request(app).get(`/api/projects/${projB.id}`).expect(200)).body as Project;
+    const take = freshB.scenes[0].shots[0].keyframeTakes[0];
+    expect(take.promptUsed).toContain('Head Potter (character: Wears an upside-down teacup hat and dish-patterned robe)');
+
+    // 6. Copy shared asset into Project B as project-only copy, then delete shared asset globally
+    const copyRes = await request(app)
+      .post(`/api/projects/${projB.id}/assets/from-library/${assetId}`)
+      .expect(201);
+    expect(copyRes.body.asset.id).not.toBe(assetId);
+    expect(copyRes.body.asset.scope).toBe('project');
+
+    await request(app).delete(`/api/library/assets/${assetId}`).expect(200);
+    const afterA = (await request(app).get(`/api/projects/${projA.id}`).expect(200)).body as Project;
+    const afterB = (await request(app).get(`/api/projects/${projB.id}`).expect(200)).body as Project;
+    expect(afterA.scenes[0].assetIds).toEqual([]);
+    expect(afterA.scenes[0].shots[0].requestDurationSec).toBe(6);
+    expect(afterB.scenes[0].assetIds).toEqual([]);
+    expect(afterB.assets).toHaveLength(1);
+  });
 });

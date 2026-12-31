@@ -11,6 +11,7 @@ export interface ReferenceImageInput {
   filePath: string;
   mimeType: string;
   type: AssetType;
+  name?: string;
 }
 
 export interface GenerateKeyframeInput {
@@ -30,6 +31,7 @@ export interface GenerateKeyframeInput {
   mood: string;
   cameraMove: CameraMove;
   durationSec: number;
+  referenceImages?: ReferenceImageInput[];
   onProgress?: (fraction: number, message: string) => void;
   signal?: AbortSignal;
 }

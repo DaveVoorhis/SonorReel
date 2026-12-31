@@ -5,8 +5,10 @@ import path from 'node:path';
 import { nanoid } from 'nanoid';
 import {
   composeShotPrompt,
+  mergeAvailableAssets,
   resolveEffectiveTier,
   type AssembleOptions,
+  type AssetRef,
   type Job,
   type JobType,
   type Project,
@@ -14,7 +16,8 @@ import {
   type TranscriptionRequest,
 } from '@sonorreel/shared';
 import { getSettings } from '../config.js';
-import { getProvider } from '../providers/index.js';
+import { getProvider, type ReferenceImageInput } from '../providers/providerFactory.js';
+import { listSharedAssets, resolveAssetFilePath } from '../storage/libraryStore.js';
 import { getProject, resolveMediaFile, saveProject } from '../storage/projectStore.js';
 import { assembleProjectVideo, extractLastFrame } from './assemblyService.js';
 import { transcribeProjectAudio } from './transcriptionService.js';
@@ -31,6 +34,28 @@ interface QueuedTask {
     update: (progress: number, message: string) => void,
   ) => Promise<Record<string, unknown> | undefined>;
   lane: 'gen' | 'assemble';
+}
+
+function resolveShotReferenceImages(
+  projectId: string,
+  referencedAssetIds: string[],
+  availableAssets: AssetRef[],
+): ReferenceImageInput[] {
+  const byId = new Map(availableAssets.map((a) => [a.id, a]));
+  const result: ReferenceImageInput[] = [];
+  for (const id of referencedAssetIds) {
+    const asset = byId.get(id);
+    if (!asset?.filename) continue;
+    const filePath = resolveAssetFilePath(projectId, asset);
+    if (!filePath || !fs.existsSync(filePath)) continue;
+    result.push({
+      filePath,
+      mimeType: asset.mimeType || 'image/png',
+      type: asset.type,
+      name: asset.name,
+    });
+  }
+  return result;
 }
 
 function findShotLocation(project: Project, shotId: string): {
@@ -227,7 +252,14 @@ class JobManager {
         const curShot = curScene.shots[curLoc.shotIndex];
         const settings = getSettings();
         const provider = getProvider(settings.activeProvider, settings);
-        const composed = composeShotPrompt(project, curScene, curShot);
+        const sharedAssets = listSharedAssets();
+        const availableAssets = mergeAvailableAssets(project.assets, sharedAssets);
+        const composed = composeShotPrompt(project, curScene, curShot, sharedAssets);
+        const referenceImages = resolveShotReferenceImages(
+          projectId,
+          composed.referencedAssetIds,
+          availableAssets,
+        );
         const tier = resolveEffectiveTier(curScene, project);
         const seed = Math.floor(Math.random() * 99999) + 1;
         const takeId = nanoid(8);
@@ -252,6 +284,7 @@ class JobManager {
           mood: curScene.mood,
           cameraMove: curScene.cameraMove,
           durationSec: curShot.targetDurationSec,
+          referenceImages,
           onProgress: (frac, msg) => update(frac, `${labelPrefix}${msg}`),
           signal,
         });
@@ -310,7 +343,9 @@ class JobManager {
         const curShot = curScene.shots[curLoc.shotIndex];
         const settings = getSettings();
         const provider = getProvider(settings.activeProvider, settings);
-        const composed = composeShotPrompt(project, curScene, curShot);
+        const sharedAssets = listSharedAssets();
+        const availableAssets = mergeAvailableAssets(project.assets, sharedAssets);
+        const composed = composeShotPrompt(project, curScene, curShot, sharedAssets);
         const tier = resolveEffectiveTier(curScene, project);
         const seed = Math.floor(Math.random() * 99999) + 1;
         const takeId = nanoid(8);
@@ -355,15 +390,11 @@ class JobManager {
             }
           }
 
-          const referenceImages = composed.referencedAssetIds
-            .map((id) => project.assets.find((a) => a.id === id))
-            .filter((a): a is NonNullable<typeof a> => Boolean(a))
-            .map((a) => ({
-              filePath: resolveMediaFile(projectId, 'assets', a.filename),
-              mimeType: a.mimeType,
-              type: a.type,
-            }))
-            .filter((r) => fs.existsSync(r.filePath));
+          const referenceImages = resolveShotReferenceImages(
+            projectId,
+            composed.referencedAssetIds,
+            availableAssets,
+          );
 
           const labelPrefix = `${curScene.title} · S${curLoc.shotIndex + 1}: `;
           const res = await provider.generateClip({

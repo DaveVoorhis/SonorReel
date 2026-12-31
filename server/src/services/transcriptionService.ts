@@ -7,6 +7,7 @@ import { nanoid } from 'nanoid';
 import {
   buildScenesFromLrc,
   formatLrc,
+  mergeAvailableAssets,
   reconcileSceneShots,
   type CameraMove,
   type Project,
@@ -19,6 +20,7 @@ import {
   type TransitionType,
 } from '@sonorreel/shared';
 import { resolveMediaFile } from '../storage/projectStore.js';
+import { listSharedAssets } from '../storage/libraryStore.js';
 import { resolveVertexLocationForModel } from '../providers/veoProvider.js';
 import { runFfmpeg } from '../utils/ffmpeg.js';
 import { enhanceScenePrompt } from './aiAssistService.js';
@@ -375,7 +377,7 @@ async function batchEnhanceScenesWithGemini(
   try {
     const modelName = settings.geminiTextModel || 'gemini-3.5-flash';
     const ai = createGeminiClient(settings, modelName);
-    const assetList = project.assets
+    const assetList = mergeAvailableAssets(project.assets, listSharedAssets())
       .map((a) => `${a.name} (${a.type}: ${a.description || 'no description'})`)
       .join('; ');
 
@@ -559,9 +561,10 @@ async function transcribeWithWhisper(opts: {
       }
     }
 
+    const availableAssets = mergeAvailableAssets(project.assets, listSharedAssets());
     scenes = scenes.map((scene) => ({
       ...scene,
-      shots: reconcileSceneShots(scene, project.styleBible, () => nanoid(8)),
+      shots: reconcileSceneShots(scene, project.styleBible, () => nanoid(8), availableAssets),
     }));
 
     onProgress?.(1, `Transcribed ${lines.length} lyric line(s) into ${scenes.length} scene(s)`);
@@ -618,7 +621,8 @@ async function transcribeWithGeminiAudio(opts: {
         ? `Primary language hint: ${request.language}.`
         : 'Detect the sung language automatically.';
     const wantPrompts = request.generateVisualPrompts !== false;
-    const assetList = project.assets
+    const availableAssets = mergeAvailableAssets(project.assets, listSharedAssets());
+    const assetList = availableAssets
       .map((a) => `${a.name} (${a.type}: ${a.description || 'no description'})`)
       .join('; ');
 
@@ -680,7 +684,7 @@ async function transcribeWithGeminiAudio(opts: {
 
     const scenes = rawScenes.map((scene) => ({
       ...scene,
-      shots: reconcileSceneShots(scene, project.styleBible, () => nanoid(8)),
+      shots: reconcileSceneShots(scene, project.styleBible, () => nanoid(8), availableAssets),
     }));
     const lrcText = formatLrc(lines.map((l) => ({ timeSec: l.startSec, text: l.text })));
 

@@ -62,6 +62,43 @@ export function resolveReferenceType(
   return VideoGenerationReferenceType.ASSET;
 }
 
+export function buildGeminiKeyframeContents(
+  prompt: string,
+  negativePrompt: string,
+  referenceImages: ReferenceImageInput[] = [],
+):
+  | string
+  | Array<{
+      role: 'user';
+      parts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }>;
+    }> {
+  const basePrompt = negativePrompt?.trim()
+    ? `${prompt}\n\nAvoid: ${negativePrompt.trim()}.`
+    : prompt;
+  const validRefs = referenceImages.filter((r) => fs.existsSync(r.filePath)).slice(0, 3);
+  if (validRefs.length === 0) {
+    return basePrompt;
+  }
+
+  const names = validRefs
+    .map((r) => (r.name?.trim() ? `${r.name.trim()} (${r.type})` : r.type))
+    .join(', ');
+  const instruction = `Use the attached reference image(s) to preserve the visual appearance of: ${names}.\n\n${basePrompt}`;
+  const parts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = [
+    { text: instruction },
+  ];
+  for (const ref of validRefs) {
+    const buf = fs.readFileSync(ref.filePath);
+    parts.push({
+      inlineData: {
+        data: buf.toString('base64'),
+        mimeType: detectImageMimeType(buf, ref.mimeType || 'image/png'),
+      },
+    });
+  }
+  return [{ role: 'user', parts }];
+}
+
 export function buildGenerateImagesConfig(
   providerId: 'veo-gemini' | 'veo-vertex',
   input: Pick<GenerateKeyframeInput, 'aspectRatio' | 'negativePrompt' | 'signal'>,
@@ -180,12 +217,14 @@ export class VeoProvider implements VideoProvider {
     let imageBytes: string | undefined;
     try {
       if (model.startsWith('gemini-')) {
-        const promptText = input.negativePrompt?.trim()
-          ? `${input.prompt}\n\nAvoid: ${input.negativePrompt.trim()}.`
-          : input.prompt;
+        const contents = buildGeminiKeyframeContents(
+          input.prompt,
+          input.negativePrompt,
+          input.referenceImages ?? [],
+        );
         const response = await ai.models.generateContent({
           model,
-          contents: promptText,
+          contents,
           config: {
             responseModalities: ['TEXT', 'IMAGE'],
             imageConfig: { aspectRatio: input.aspectRatio },

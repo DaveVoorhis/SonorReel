@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Film,
+  Globe,
   Image as ImageIcon,
   Loader2,
   Maximize2,
@@ -15,6 +16,8 @@ import {
   composeShotPrompt,
   estimateShotCost,
   formatMoney,
+  mergeAvailableAssets,
+  type AssetRef,
   type CameraMove,
   type CurrencyDisplayConfig,
   type Job,
@@ -50,6 +53,7 @@ const TRANSITION_OPTIONS: Array<{ value: TransitionType; label: string }> = [
 
 interface SceneEditorProps {
   project: Project;
+  sharedAssets: AssetRef[];
   scene: Scene;
   sceneIndex: number;
   selectedShotId: string | null;
@@ -68,6 +72,7 @@ interface SceneEditorProps {
 
 export const SceneEditor: React.FC<SceneEditorProps> = ({
   project,
+  sharedAssets,
   scene,
   sceneIndex,
   selectedShotId,
@@ -189,16 +194,29 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
     await commit(next);
   };
 
+  const availableAssets = useMemo(
+    () => mergeAvailableAssets(project.assets, sharedAssets),
+    [project.assets, sharedAssets],
+  );
+
   const toggleAsset = (assetId: string) => {
     const current = draftRef.current;
     const exists = current.assetIds.includes(assetId);
     let nextIds: string[];
     if (exists) {
       nextIds = current.assetIds.filter((id) => id !== assetId);
-    } else if (current.assetIds.length >= 3) {
-      nextIds = [...current.assetIds.slice(1), assetId];
     } else {
-      nextIds = [...current.assetIds, assetId];
+      const target = availableAssets.find((a) => a.id === assetId);
+      const isImageBacked = Boolean(target?.filename);
+      const imageBackedIds = current.assetIds.filter((id) =>
+        Boolean(availableAssets.find((a) => a.id === id)?.filename),
+      );
+      if (isImageBacked && imageBackedIds.length >= 3) {
+        const dropId = imageBackedIds[0];
+        nextIds = [...current.assetIds.filter((id) => id !== dropId), assetId];
+      } else {
+        nextIds = [...current.assetIds, assetId];
+      }
     }
     void commit({ ...current, assetIds: nextIds });
   };
@@ -437,25 +455,40 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#2a3040] bg-[#141720] px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
-            Cast & Refs (max 3):
+            Cast &amp; Refs (max 3 imgs):
           </span>
-          {project.assets.length === 0 ? (
-            <span className="text-xs text-slate-500">Add references in Style & Cast tab</span>
+          {availableAssets.length === 0 ? (
+            <span className="text-xs text-slate-500">Add references in Style &amp; Cast tab</span>
           ) : (
-            project.assets.map((asset) => {
+            availableAssets.map((asset) => {
               const active = draft.assetIds.includes(asset.id);
+              const isShared = asset.scope === 'shared';
+              const hasImage = Boolean(asset.filename);
+              const tooltip = [
+                `${asset.name} (${asset.type})`,
+                isShared ? 'Shared across projects' : 'Project only',
+                hasImage ? 'Image attached' : 'Text-only traits',
+                asset.description ? `— ${asset.description}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ');
               return (
                 <button
                   key={asset.id}
                   type="button"
+                  title={tooltip}
                   onClick={() => toggleAsset(asset.id)}
                   className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
                     active
                       ? 'border-indigo-400 bg-indigo-500/20 text-indigo-100'
-                      : 'border-[#2a3040] bg-[#1c202c] text-slate-400 hover:text-slate-200'
+                      : hasImage
+                        ? 'border-[#2a3040] bg-[#1c202c] text-slate-400 hover:text-slate-200'
+                        : 'border-dashed border-[#3b4358] bg-[#141720] text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   {active && <Check className="h-3 w-3 text-indigo-300" />}
+                  {isShared && <Globe className="h-3 w-3 text-sky-400" />}
+                  {hasImage && <ImageIcon className="h-3 w-3 text-amber-300/80" />}
                   {asset.name}
                 </button>
               );
@@ -497,7 +530,7 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
             };
             const activeCost = estimateShotCost(shot, draft, project, provider);
             const veoEstCost = estimateShotCost(shot, draft, project, 'veo-vertex');
-            const composed = composeShotPrompt(project, draft, effectiveShot);
+            const composed = composeShotPrompt(project, draft, effectiveShot, sharedAssets);
             const isExpanded = expandedPromptShotId === shot.id;
             const hasClip = Boolean(
               shot.activeClipTakeId && shot.clipTakes.some((t) => t.id === shot.activeClipTakeId),

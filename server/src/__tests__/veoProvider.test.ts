@@ -1,7 +1,11 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { VideoGenerationReferenceType } from '@google/genai';
 import { describe, expect, it } from 'vitest';
 import type { ProviderSettings } from '@sonorreel/shared';
 import {
+  buildGeminiKeyframeContents,
   buildGenerateImagesConfig,
   buildGenerateVideosConfig,
   detectImageMimeType,
@@ -110,6 +114,31 @@ describe('veoProvider helpers', () => {
     expect(resolveVertexLocationForModel('imagen-4.0-generate-001', 'us-central1')).toBe(
       'us-central1',
     );
+  });
+
+  it('buildGeminiKeyframeContents returns plain text without images and multimodal parts with reference images', () => {
+    expect(buildGeminiKeyframeContents('A sunny kiln.', 'blurry', [])).toBe(
+      'A sunny kiln.\n\nAvoid: blurry.',
+    );
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sonorreel-kf-refs-'));
+    try {
+      const pngPath = path.join(tmpDir, 'ref.png');
+      fs.writeFileSync(pngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+      const contents = buildGeminiKeyframeContents('A sunny kiln.', 'blurry', [
+        { filePath: pngPath, mimeType: 'image/jpeg', type: 'character', name: 'Head Potter' },
+      ]);
+      expect(Array.isArray(contents)).toBe(true);
+      if (Array.isArray(contents)) {
+        const parts = contents[0].parts;
+        expect(parts).toHaveLength(2);
+        expect('text' in parts[0] && parts[0].text).toContain('Head Potter (character)');
+        expect('inlineData' in parts[1] && parts[1].inlineData.mimeType).toBe('image/png');
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 

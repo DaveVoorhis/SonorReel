@@ -8,10 +8,12 @@ import { z } from 'zod';
 import {
   buildScenesFromLrc,
   buildScenesFromPlainLyrics,
+  mergeAvailableAssets,
   parseLrc,
   reconcileSceneShots,
   type AssetRef,
   type Scene,
+  type StyleBible,
 } from '@sonorreel/shared';
 import {
   REPO_ROOT,
@@ -20,6 +22,7 @@ import {
   getSettings,
   updateSettings,
 } from './config.js';
+import { getProvider } from './providers/providerFactory.js';
 import { enhanceScenePrompt } from './services/aiAssistService.js';
 import { analyzeAudio } from './services/audioService.js';
 import { getFxRates } from './services/fxService.js';
@@ -31,6 +34,15 @@ import {
   isValidWhisperModelId,
   startModelDownload,
 } from './services/whisperModelService.js';
+import {
+  createSharedAsset,
+  deleteSharedAsset,
+  getLibraryAssetsDir,
+  getSharedAsset,
+  listSharedAssets,
+  resolveLibraryAssetFile,
+  updateSharedAsset,
+} from './storage/libraryStore.js';
 import {
   createProject,
   deleteProject,
@@ -87,6 +99,121 @@ const upload = multer({
   storage: uploadStorage,
   limits: { fileSize: 150 * 1024 * 1024 },
 });
+
+const libraryUploadStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    try {
+      const dir = getLibraryAssetsDir();
+      fs.mkdirSync(dir, { recursive: true });
+      cb(null, dir);
+    } catch (err) {
+      cb(err as Error, '');
+    }
+  },
+  filename: (_req, file, cb) => {
+    const ext = safeExt(file.originalname, '.png');
+    cb(null, `asset-${nanoid(8)}${ext}`);
+  },
+});
+
+const libraryUpload = multer({
+  storage: libraryUploadStorage,
+  limits: { fileSize: 150 * 1024 * 1024 },
+});
+
+function parseAssetType(raw: unknown, fallback: AssetRef['type'] = 'character'): AssetRef['type'] {
+  const val = String(raw ?? fallback);
+  if (val === 'location' || val === 'style' || val === 'character') return val;
+  return fallback;
+}
+
+function validateUploadedImage(file: Express.Multer.File): string | null {
+  const ext = path.extname(file.originalname).toLowerCase();
+  if (!IMAGE_EXTENSIONS.has(ext) && !file.mimetype.startsWith('image/')) {
+    try {
+      fs.unlinkSync(file.path);
+    } catch {
+      // ignore cleanup error
+    }
+    return 'Unsupported image format. Upload PNG, JPG, or WEBP.';
+  }
+  return null;
+}
+
+function normalizeSceneAssetIds(rawIds: string[], availableAssets: AssetRef[]): string[] {
+  const byId = new Map(availableAssets.map((a) => [a.id, a]));
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  let imageCount = 0;
+  for (const id of rawIds) {
+    if (seen.has(id)) continue;
+    const asset = byId.get(id);
+    if (!asset) continue;
+    if (asset.filename) {
+      if (imageCount >= 3) continue;
+      imageCount += 1;
+    }
+    seen.add(id);
+    kept.push(id);
+    if (kept.length >= 8) break;
+  }
+  return kept;
+}
+
+function buildAssetReferencePrompt(
+  asset: AssetRef,
+  styleBible?: StyleBible,
+): { prompt: string; negativePrompt: string } {
+  const roleLabel =
+    asset.type === 'character'
+      ? `Clean character reference portrait of ${asset.name}, clearly showing face, wardrobe, and distinctive visual traits against a simple uncluttered neutral background`
+      : asset.type === 'location'
+        ? `Establishing location reference plate of ${asset.name}, wide architectural framing with clear lighting and atmosphere`
+        : `Visual style reference plate for ${asset.name}, showcasing color, lighting, texture, and artistic mood`;
+  const parts = [`${roleLabel}.`];
+  if (asset.description.trim()) {
+    parts.push(`${asset.description.trim().replace(/\.+$/, '')}.`);
+  }
+  if (styleBible?.visualStyle.trim()) {
+    parts.push(`Visual style: ${styleBible.visualStyle.trim().replace(/\.+$/, '')}.`);
+  }
+  if (styleBible?.colorPalette.trim()) {
+    parts.push(`Color palette: ${styleBible.colorPalette.trim().replace(/\.+$/, '')}.`);
+  }
+  if (styleBible?.cinematography.trim()) {
+    parts.push(`Cinematography: ${styleBible.cinematography.trim().replace(/\.+$/, '')}.`);
+  }
+  return {
+    prompt: parts.join(' '),
+    negativePrompt:
+      styleBible?.negativePrompt.trim() || 'text, watermark, blurry, distorted anatomy',
+  };
+}
+
+function reconcileAllProjectsUsingAsset(assetId: string, removeFromScenes: boolean): void {
+  const sharedAssets = listSharedAssets();
+  for (const summary of listProjects()) {
+    const proj = getProject(summary.id);
+    if (!proj) continue;
+    let touched = false;
+    const available = mergeAvailableAssets(proj.assets, sharedAssets);
+    proj.scenes = proj.scenes.map((scene) => {
+      if (!scene.assetIds.includes(assetId)) return scene;
+      touched = true;
+      const nextScene: Scene = removeFromScenes
+        ? { ...scene, assetIds: scene.assetIds.filter((id) => id !== assetId) }
+        : scene;
+      return {
+        ...nextScene,
+        shots: reconcileSceneShots(nextScene, proj.styleBible, () => nanoid(8), available),
+      };
+    });
+    if (touched) {
+      const saved = saveProject(proj);
+      jobManager.notifyProjectUpdated(saved);
+    }
+  }
+}
 
 const SettingsPatchSchema = z.object({
   activeProvider: z.enum(['mock', 'veo-gemini', 'veo-vertex']).optional(),
@@ -253,9 +380,10 @@ export function createApp(): express.Express {
       const prevRes = project.styleBible.defaultResolution;
       project.styleBible = { ...project.styleBible, ...parsed.data };
       if (parsed.data.defaultResolution && parsed.data.defaultResolution !== prevRes) {
+        const availableAssets = mergeAvailableAssets(project.assets, listSharedAssets());
         project.scenes = project.scenes.map((scene) => ({
           ...scene,
-          shots: reconcileSceneShots(scene, project.styleBible, () => nanoid(8)),
+          shots: reconcileSceneShots(scene, project.styleBible, () => nanoid(8), availableAssets),
         }));
       }
     }
@@ -363,29 +491,230 @@ export function createApp(): express.Express {
     res.sendFile(peaksPath);
   });
 
-  // Assets (Cast / Location / Style references)
-  app.post('/api/projects/:id/assets', upload.single('image'), (req, res) => {
-    const project = getProject(String(req.params.id));
-    if (!project) return res.status(404).json({ error: 'Project not found' });
-    if (!req.file) return res.status(400).json({ error: 'Missing image file' });
+  // Shared Cross-Project Reference Library (Cast / Location / Style)
+  app.get('/api/library/assets', (_req, res) => {
+    res.json(listSharedAssets());
+  });
 
-    const ext = path.extname(req.file.originalname).toLowerCase();
-    if (!IMAGE_EXTENSIONS.has(ext) && !req.file.mimetype.startsWith('image/')) {
-      fs.unlinkSync(req.file.path);
-      return res.status(400).json({ error: 'Unsupported image format. Upload PNG, JPG, or WEBP.' });
+  app.post('/api/library/assets', libraryUpload.single('image'), (req, res) => {
+    if (req.file) {
+      const invalidMsg = validateUploadedImage(req.file);
+      if (invalidMsg) return res.status(400).json({ error: invalidMsg });
     }
 
-    const typeRaw = String(req.body?.type ?? 'character');
-    const type: AssetRef['type'] =
-      typeRaw === 'location' || typeRaw === 'style' ? typeRaw : 'character';
+    const fallbackName = req.file
+      ? path.basename(req.file.originalname, path.extname(req.file.originalname))
+      : '';
+    const name = String(req.body?.name ?? fallbackName).trim();
+    if (!name) {
+      if (req.file && fs.existsSync(req.file.path)) {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+      return res.status(400).json({ error: 'Name or image file is required.' });
+    }
 
     const asset: AssetRef = {
       id: nanoid(8),
-      name: String(req.body?.name ?? path.basename(req.file.originalname, ext)).trim() || 'Reference Asset',
-      type,
+      name,
+      type: parseAssetType(req.body?.type, 'character'),
       description: String(req.body?.description ?? '').trim(),
-      filename: req.file.filename,
-      mimeType: req.file.mimetype || 'image/png',
+      scope: 'shared',
+      ...(req.file
+        ? {
+            filename: req.file.filename,
+            mimeType: req.file.mimetype || 'image/png',
+          }
+        : {}),
+      createdAt: new Date().toISOString(),
+    };
+
+    const created = createSharedAsset(asset);
+    res.status(201).json(created);
+  });
+
+  app.patch('/api/library/assets/:assetId', libraryUpload.single('image'), (req, res) => {
+    const existing = getSharedAsset(String(req.params.assetId));
+    if (!existing) {
+      if (req.file && fs.existsSync(req.file.path)) {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+      return res.status(404).json({ error: 'Shared asset not found' });
+    }
+
+    if (req.file) {
+      const invalidMsg = validateUploadedImage(req.file);
+      if (invalidMsg) return res.status(400).json({ error: invalidMsg });
+    }
+
+    const hadImage = Boolean(existing.filename);
+    const clearImage = req.body?.clearImage === true || req.body?.clearImage === 'true';
+
+    let nextFilename: string | null | undefined;
+    let nextMimeType: string | null | undefined;
+    if (req.file) {
+      nextFilename = req.file.filename;
+      nextMimeType = req.file.mimetype || 'image/png';
+    } else if (clearImage) {
+      nextFilename = null;
+      nextMimeType = null;
+    }
+
+    if ((req.file || clearImage) && existing.filename) {
+      try {
+        const oldPath = resolveLibraryAssetFile(existing.filename);
+        if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+      } catch {
+        // ignore old file delete error
+      }
+    }
+
+    const nextName =
+      req.body?.name !== undefined ? String(req.body.name).trim() || existing.name : undefined;
+    const nextType =
+      req.body?.type !== undefined ? parseAssetType(req.body.type, existing.type) : undefined;
+    const nextDescription =
+      req.body?.description !== undefined ? String(req.body.description).trim() : undefined;
+
+    const updated = updateSharedAsset(existing.id, {
+      name: nextName,
+      type: nextType,
+      description: nextDescription,
+      filename: nextFilename,
+      mimeType: nextMimeType,
+    });
+    if (!updated) return res.status(404).json({ error: 'Shared asset not found' });
+
+    if (hadImage !== Boolean(updated.filename)) {
+      reconcileAllProjectsUsingAsset(updated.id, false);
+    }
+    res.json(updated);
+  });
+
+  app.post('/api/library/assets/:assetId/generate-image', async (req, res, next) => {
+    try {
+      const existing = getSharedAsset(String(req.params.assetId));
+      if (!existing) return res.status(404).json({ error: 'Shared asset not found' });
+
+      const contextProject =
+        typeof req.body?.projectId === 'string' && req.body.projectId.trim()
+          ? getProject(req.body.projectId.trim())
+          : null;
+      const settings = getSettings();
+      const provider = getProvider(settings.activeProvider, settings);
+      const { prompt, negativePrompt } = buildAssetReferencePrompt(
+        existing,
+        contextProject?.styleBible,
+      );
+
+      fs.mkdirSync(getLibraryAssetsDir(), { recursive: true });
+      const filename = `asset-${nanoid(8)}.png`;
+      const outputPath = resolveLibraryAssetFile(filename);
+
+      const genRes = await provider.generateKeyframe({
+        outputPath,
+        prompt,
+        negativePrompt,
+        aspectRatio: contextProject?.styleBible.aspectRatio ?? '16:9',
+        resolution: contextProject?.styleBible.defaultResolution ?? '720p',
+        tier: contextProject?.styleBible.defaultTier ?? 'fast',
+        seed: Math.floor(Math.random() * 99999) + 1,
+        sceneIndex: 0,
+        shotIndex: 0,
+        totalShots: 1,
+        title: existing.name,
+        lyrics: '',
+        description: existing.description || existing.name,
+        mood: `${existing.type} reference`,
+        cameraMove: 'static',
+        durationSec: 4,
+      });
+
+      const hadImage = Boolean(existing.filename);
+      if (existing.filename) {
+        try {
+          const oldPath = resolveLibraryAssetFile(existing.filename);
+          if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+        } catch {
+          // ignore old file delete error
+        }
+      }
+
+      const updated = updateSharedAsset(existing.id, {
+        filename,
+        mimeType: 'image/png',
+      });
+      if (!updated) return res.status(404).json({ error: 'Shared asset not found' });
+
+      if (!hadImage) {
+        reconcileAllProjectsUsingAsset(updated.id, false);
+      }
+      res.json({ asset: updated, costUsd: genRes.costUsd });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/library/assets/:assetId', (req, res) => {
+    const deleted = deleteSharedAsset(String(req.params.assetId));
+    if (!deleted) return res.status(404).json({ error: 'Shared asset not found' });
+    reconcileAllProjectsUsingAsset(deleted.id, true);
+    res.json({ ok: true });
+  });
+
+  // Assets (Per-project Cast / Location / Style references)
+  app.post('/api/projects/:id/assets', upload.single('image'), (req, res) => {
+    const project = getProject(String(req.params.id));
+    if (!project) {
+      if (req.file && fs.existsSync(req.file.path)) {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    if (req.file) {
+      const invalidMsg = validateUploadedImage(req.file);
+      if (invalidMsg) return res.status(400).json({ error: invalidMsg });
+    }
+
+    const fallbackName = req.file
+      ? path.basename(req.file.originalname, path.extname(req.file.originalname))
+      : '';
+    const name = String(req.body?.name ?? fallbackName).trim();
+    if (!name) {
+      if (req.file && fs.existsSync(req.file.path)) {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+      return res.status(400).json({ error: 'Name or image file is required.' });
+    }
+
+    const asset: AssetRef = {
+      id: nanoid(8),
+      name,
+      type: parseAssetType(req.body?.type, 'character'),
+      description: String(req.body?.description ?? '').trim(),
+      scope: 'project',
+      ...(req.file
+        ? {
+            filename: req.file.filename,
+            mimeType: req.file.mimetype || 'image/png',
+          }
+        : {}),
       createdAt: new Date().toISOString(),
     };
 
@@ -393,6 +722,239 @@ export function createApp(): express.Express {
     const saved = saveProject(project);
     jobManager.notifyProjectUpdated(saved);
     res.status(201).json(saved);
+  });
+
+  app.patch('/api/projects/:id/assets/:assetId', upload.single('image'), (req, res) => {
+    const project = getProject(String(req.params.id));
+    if (!project) {
+      if (req.file && fs.existsSync(req.file.path)) {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const target = project.assets.find((a) => a.id === String(req.params.assetId));
+    if (!target) {
+      if (req.file && fs.existsSync(req.file.path)) {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+      return res.status(404).json({ error: 'Asset not found' });
+    }
+
+    if (req.file) {
+      const invalidMsg = validateUploadedImage(req.file);
+      if (invalidMsg) return res.status(400).json({ error: invalidMsg });
+    }
+
+    const hadImage = Boolean(target.filename);
+    const clearImage = req.body?.clearImage === true || req.body?.clearImage === 'true';
+
+    if (req.body?.name !== undefined) {
+      const trimmed = String(req.body.name).trim();
+      if (trimmed) target.name = trimmed;
+    }
+    if (req.body?.type !== undefined) {
+      target.type = parseAssetType(req.body.type, target.type);
+    }
+    if (req.body?.description !== undefined) {
+      target.description = String(req.body.description).trim();
+    }
+    target.scope = 'project';
+
+    if ((req.file || clearImage) && target.filename) {
+      try {
+        const oldPath = resolveMediaFile(project.id, 'assets', target.filename);
+        if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+      } catch {
+        // ignore old file delete error
+      }
+    }
+
+    if (req.file) {
+      target.filename = req.file.filename;
+      target.mimeType = req.file.mimetype || 'image/png';
+    } else if (clearImage) {
+      delete target.filename;
+      delete target.mimeType;
+    }
+
+    if (hadImage !== Boolean(target.filename)) {
+      const availableAssets = mergeAvailableAssets(project.assets, listSharedAssets());
+      project.scenes = project.scenes.map((scene) =>
+        scene.assetIds.includes(target.id)
+          ? {
+              ...scene,
+              shots: reconcileSceneShots(scene, project.styleBible, () => nanoid(8), availableAssets),
+            }
+          : scene,
+      );
+    }
+
+    const saved = saveProject(project);
+    jobManager.notifyProjectUpdated(saved);
+    res.json(saved);
+  });
+
+  app.post('/api/projects/:id/assets/:assetId/generate-image', async (req, res, next) => {
+    try {
+      const project = getProject(String(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Project not found' });
+
+      const target = project.assets.find((a) => a.id === String(req.params.assetId));
+      if (!target) return res.status(404).json({ error: 'Asset not found' });
+
+      const settings = getSettings();
+      const provider = getProvider(settings.activeProvider, settings);
+      const { prompt, negativePrompt } = buildAssetReferencePrompt(target, project.styleBible);
+
+      const assetsDir = getProjectCategoryDir(project.id, 'assets');
+      fs.mkdirSync(assetsDir, { recursive: true });
+      const filename = `asset-${nanoid(8)}.png`;
+      const outputPath = resolveMediaFile(project.id, 'assets', filename);
+
+      const genRes = await provider.generateKeyframe({
+        outputPath,
+        prompt,
+        negativePrompt,
+        aspectRatio: project.styleBible.aspectRatio,
+        resolution: project.styleBible.defaultResolution,
+        tier: project.styleBible.defaultTier,
+        seed: Math.floor(Math.random() * 99999) + 1,
+        sceneIndex: 0,
+        shotIndex: 0,
+        totalShots: 1,
+        title: target.name,
+        lyrics: '',
+        description: target.description || target.name,
+        mood: `${target.type} reference`,
+        cameraMove: 'static',
+        durationSec: 4,
+      });
+
+      const fresh = getProject(project.id);
+      if (!fresh) return res.status(404).json({ error: 'Project deleted' });
+      const freshTarget = fresh.assets.find((a) => a.id === target.id);
+      if (!freshTarget) return res.status(404).json({ error: 'Asset deleted' });
+
+      const hadImage = Boolean(freshTarget.filename);
+      if (freshTarget.filename) {
+        try {
+          const oldPath = resolveMediaFile(fresh.id, 'assets', freshTarget.filename);
+          if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+        } catch {
+          // ignore old file delete error
+        }
+      }
+
+      freshTarget.filename = filename;
+      freshTarget.mimeType = 'image/png';
+      freshTarget.scope = 'project';
+
+      if (!hadImage) {
+        const availableAssets = mergeAvailableAssets(fresh.assets, listSharedAssets());
+        fresh.scenes = fresh.scenes.map((scene) =>
+          scene.assetIds.includes(freshTarget.id)
+            ? {
+                ...scene,
+                shots: reconcileSceneShots(scene, fresh.styleBible, () => nanoid(8), availableAssets),
+              }
+            : scene,
+        );
+      }
+
+      const saved = saveProject(fresh);
+      jobManager.notifyProjectUpdated(saved);
+      res.json({ project: saved, asset: freshTarget, costUsd: genRes.costUsd });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/projects/:id/assets/:assetId/share', (req, res) => {
+    const project = getProject(String(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+
+    const target = project.assets.find((a) => a.id === String(req.params.assetId));
+    if (!target) return res.status(404).json({ error: 'Asset not found' });
+
+    let sharedFilename: string | undefined;
+    let sharedMimeType: string | undefined;
+    if (target.filename) {
+      const oldPath = resolveMediaFile(project.id, 'assets', target.filename);
+      if (fs.existsSync(oldPath)) {
+        fs.mkdirSync(getLibraryAssetsDir(), { recursive: true });
+        const ext = safeExt(target.filename, '.png');
+        sharedFilename = `asset-${nanoid(8)}${ext}`;
+        sharedMimeType = target.mimeType || 'image/png';
+        fs.copyFileSync(oldPath, resolveLibraryAssetFile(sharedFilename));
+        try {
+          fs.unlinkSync(oldPath);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+    }
+
+    // Preserve exact asset ID so all scenes referencing it stay linked seamlessly.
+    const sharedAsset = createSharedAsset({
+      id: target.id,
+      name: target.name,
+      type: target.type,
+      description: target.description,
+      scope: 'shared',
+      ...(sharedFilename ? { filename: sharedFilename, mimeType: sharedMimeType } : {}),
+      createdAt: target.createdAt,
+    });
+
+    project.assets = project.assets.filter((a) => a.id !== target.id);
+    const saved = saveProject(project);
+    jobManager.notifyProjectUpdated(saved);
+    res.json({ project: saved, sharedAsset });
+  });
+
+  app.post('/api/projects/:id/assets/from-library/:assetId', (req, res) => {
+    const project = getProject(String(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+
+    const shared = getSharedAsset(String(req.params.assetId));
+    if (!shared) return res.status(404).json({ error: 'Shared asset not found' });
+
+    let localFilename: string | undefined;
+    let localMimeType: string | undefined;
+    if (shared.filename) {
+      const srcPath = resolveLibraryAssetFile(shared.filename);
+      if (fs.existsSync(srcPath)) {
+        const assetsDir = getProjectCategoryDir(project.id, 'assets');
+        fs.mkdirSync(assetsDir, { recursive: true });
+        const ext = safeExt(shared.filename, '.png');
+        localFilename = `asset-${nanoid(8)}${ext}`;
+        localMimeType = shared.mimeType || 'image/png';
+        fs.copyFileSync(srcPath, resolveMediaFile(project.id, 'assets', localFilename));
+      }
+    }
+
+    const copied: AssetRef = {
+      id: nanoid(8),
+      name: shared.name,
+      type: shared.type,
+      description: shared.description,
+      scope: 'project',
+      ...(localFilename ? { filename: localFilename, mimeType: localMimeType } : {}),
+      createdAt: new Date().toISOString(),
+    };
+
+    project.assets.push(copied);
+    const saved = saveProject(project);
+    jobManager.notifyProjectUpdated(saved);
+    res.status(201).json({ project: saved, asset: copied });
   });
 
   app.delete('/api/projects/:id/assets/:assetId', (req, res) => {
@@ -403,19 +965,25 @@ export function createApp(): express.Express {
     if (!target) return res.status(404).json({ error: 'Asset not found' });
 
     project.assets = project.assets.filter((a) => a.id !== req.params.assetId);
+    const availableAssets = mergeAvailableAssets(project.assets, listSharedAssets());
     project.scenes = project.scenes.map((scene) => {
       const next = {
         ...scene,
         assetIds: scene.assetIds.filter((id) => id !== req.params.assetId),
       };
-      return { ...next, shots: reconcileSceneShots(next, project.styleBible, () => nanoid(8)) };
+      return {
+        ...next,
+        shots: reconcileSceneShots(next, project.styleBible, () => nanoid(8), availableAssets),
+      };
     });
 
-    try {
-      const filePath = resolveMediaFile(project.id, 'assets', target.filename);
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    } catch {
-      // ignore file delete error
+    if (target.filename) {
+      try {
+        const filePath = resolveMediaFile(project.id, 'assets', target.filename);
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      } catch {
+        // ignore file delete error
+      }
     }
 
     const saved = saveProject(project);
@@ -435,10 +1003,11 @@ export function createApp(): express.Express {
     }
 
     const existingById = new Map(project.scenes.map((s) => [s.id, s]));
+    const availableAssets = mergeAvailableAssets(project.assets, listSharedAssets());
 
-    const reconciled: Scene[] = [...parsed.data.scenes]
+    project.scenes = [...parsed.data.scenes]
       .sort((a, b) => a.startSec - b.startSec)
-      .map((raw) => {
+      .map((raw): Scene => {
         const existing = existingById.get(raw.id);
         const startSec = Math.round(Math.max(0, raw.startSec) * 100) / 100;
         const endSec = Math.round(Math.max(startSec + 0.5, raw.endSec) * 100) / 100;
@@ -446,17 +1015,15 @@ export function createApp(): express.Express {
           ...raw,
           startSec,
           endSec,
-          assetIds: raw.assetIds.slice(0, 3),
+          assetIds: normalizeSceneAssetIds(raw.assetIds, availableAssets),
           tierOverride: raw.tierOverride ?? null,
           shots: existing ? existing.shots : (raw.shots ?? []),
         };
         return {
           ...merged,
-          shots: reconcileSceneShots(merged, project.styleBible, () => nanoid(8)),
+          shots: reconcileSceneShots(merged, project.styleBible, () => nanoid(8), availableAssets),
         };
       });
-
-    project.scenes = reconciled;
     const saved = saveProject(project);
     jobManager.notifyProjectUpdated(saved);
     res.json(saved);
@@ -479,9 +1046,10 @@ export function createApp(): express.Express {
         ? buildScenesFromLrc(parseLrc(parsed.data.text), totalDur, () => nanoid(8))
         : buildScenesFromPlainLyrics(parsed.data.text, totalDur, () => nanoid(8));
 
+    const availableAssets = mergeAvailableAssets(project.assets, listSharedAssets());
     project.scenes = drafts.map((scene) => ({
       ...scene,
-      shots: reconcileSceneShots(scene, project.styleBible, () => nanoid(8)),
+      shots: reconcileSceneShots(scene, project.styleBible, () => nanoid(8), availableAssets),
     }));
 
     const saved = saveProject(project);
@@ -660,6 +1228,19 @@ export function createApp(): express.Express {
       clearInterval(heartbeat);
       unsubscribe();
     });
+  });
+
+  // Serve shared library asset media safely
+  app.get('/media/library/:filename', (req, res) => {
+    try {
+      const filePath = resolveLibraryAssetFile(req.params.filename);
+      if (!fs.existsSync(filePath)) {
+        return res.status(404).json({ error: 'Library media file not found' });
+      }
+      res.sendFile(filePath);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
   });
 
   // Safe media file serving (supports Range requests for audio/video scrubbing)

@@ -1,4 +1,4 @@
-import type { Resolution, Scene, Shot, StyleBible } from './types.js';
+import type { AssetRef, Resolution, Scene, Shot, StyleBible } from './types.js';
 
 export interface ShotSlot {
   targetDurationSec: number;
@@ -108,9 +108,12 @@ export function reconcileSceneShots(
   scene: Scene,
   styleBible: StyleBible,
   makeId: () => string,
+  availableAssets?: AssetRef[],
 ): Shot[] {
   const duration = Math.max(0.5, roundToMs(scene.endSec - scene.startSec));
-  const hasReferenceImages = scene.assetIds.length > 0;
+  const hasReferenceImages = availableAssets
+    ? scene.assetIds.some((id) => Boolean(availableAssets.find((a) => a.id === id)?.filename))
+    : scene.assetIds.length > 0;
   const slots = planShotSlots(duration, {
     resolution: styleBible.defaultResolution,
     hasReferenceImages,

@@ -1,4 +1,4 @@
-import type { CameraMove, Project, Scene, Shot } from './types.js';
+import type { AssetRef, CameraMove, Project, Scene, Shot } from './types.js';
 
 const CAMERA_PHRASING: Record<CameraMove, string> = {
   static: 'locked-off static tripod framing',
@@ -22,7 +22,31 @@ function trimTrailingPeriods(text: string): string {
   return text.trim().replace(/\.+$/, '');
 }
 
-export function composeShotPrompt(project: Project, scene: Scene, shot: Shot): ComposedPrompt {
+export function mergeAvailableAssets(
+  projectAssets: AssetRef[],
+  sharedAssets: AssetRef[] = [],
+): AssetRef[] {
+  const seen = new Set<string>();
+  const merged: AssetRef[] = [];
+  for (const a of projectAssets) {
+    if (seen.has(a.id)) continue;
+    seen.add(a.id);
+    merged.push({ ...a, scope: a.scope ?? 'project' });
+  }
+  for (const a of sharedAssets) {
+    if (seen.has(a.id)) continue;
+    seen.add(a.id);
+    merged.push({ ...a, scope: 'shared' });
+  }
+  return merged;
+}
+
+export function composeShotPrompt(
+  project: Project,
+  scene: Scene,
+  shot: Shot,
+  sharedAssets: AssetRef[] = [],
+): ComposedPrompt {
   const parts: string[] = [];
 
   const mainVisual = trimTrailingPeriods(
@@ -39,11 +63,20 @@ export function composeShotPrompt(project: Project, scene: Scene, shot: Shot): C
 
   parts.push(`Camera movement: ${CAMERA_PHRASING[scene.cameraMove] ?? scene.cameraMove}.`);
 
-  // Veo 3.1 supports up to 3 reference images per shot.
-  const referencedAssets = scene.assetIds
-    .map((id) => project.assets.find((a) => a.id === id))
-    .filter((a): a is NonNullable<typeof a> => Boolean(a))
-    .slice(0, 3);
+  // Veo 3.1 supports up to 3 reference images per shot; keep all text-only refs plus up to 3 image-backed refs.
+  const availableAssets = mergeAvailableAssets(project.assets, sharedAssets);
+  const byId = new Map(availableAssets.map((a) => [a.id, a]));
+  const referencedAssets: AssetRef[] = [];
+  const imageBackedIds: string[] = [];
+  for (const id of scene.assetIds) {
+    const asset = byId.get(id);
+    if (!asset) continue;
+    if (asset.filename) {
+      if (imageBackedIds.length >= 3) continue;
+      imageBackedIds.push(asset.id);
+    }
+    referencedAssets.push(asset);
+  }
 
   if (referencedAssets.length > 0) {
     const assetDescriptions = referencedAssets.map((a) =>
@@ -89,6 +122,6 @@ export function composeShotPrompt(project: Project, scene: Scene, shot: Shot): C
   return {
     prompt: parts.join(' '),
     negativePrompt: negativePrompt.trim(),
-    referencedAssetIds: referencedAssets.map((a) => a.id),
+    referencedAssetIds: imageBackedIds,
   };
 }

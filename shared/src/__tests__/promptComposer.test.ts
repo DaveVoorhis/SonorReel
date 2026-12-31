@@ -122,4 +122,66 @@ describe('composeShotPrompt', () => {
     expect(result.prompt).toContain('Color palette: Sepia-toned, antique feel.');
     expect(result.prompt).not.toContain('..');
   });
+
+  it('merges shared assets and includes text-only refs while capping image-backed refs at 3', () => {
+    const shot: Shot = {
+      id: 'sh-1',
+      index: 0,
+      targetDurationSec: 6,
+      requestDurationSec: 6,
+      continuityMode: 'independent',
+      keyframeTakes: [],
+      clipTakes: [],
+    };
+    const scene: Scene = {
+      id: 'sc-1',
+      title: 'Pottery Hall',
+      startSec: 0,
+      endSec: 6,
+      lyrics: '',
+      description: 'Head Potter enters with Robot Helper',
+      mood: 'Warm sepia',
+      cameraMove: 'static',
+      transitionIn: 'cut',
+      transitionDurationSec: 0,
+      assetIds: ['txt-1', 'img-1', 'img-2', 'img-3', 'img-4'],
+      continuityFromPrevious: false,
+      shots: [shot],
+    };
+    const project: Project = {
+      id: 'p1',
+      name: 'Pottery',
+      createdAt: '',
+      updatedAt: '',
+      audio: null,
+      styleBible: {
+        visualStyle: 'Film grain',
+        colorPalette: 'Sepia',
+        cinematography: '35mm',
+        negativePrompt: '',
+        aspectRatio: '16:9',
+        defaultResolution: '720p',
+        defaultTier: 'fast',
+        generateAudio: false,
+      },
+      assets: [
+        { id: 'txt-1', name: 'Head Potter', type: 'character', description: 'Teacup hat', scope: 'project', createdAt: '' },
+        { id: 'img-1', name: 'Stage 1', type: 'location', description: 'Brick kiln', filename: 's1.png', mimeType: 'image/png', scope: 'project', createdAt: '' },
+      ],
+      scenes: [scene],
+      renders: [],
+    };
+    const sharedAssets = [
+      { id: 'img-2', name: 'Robot Helper', type: 'character' as const, description: 'Brass arms', filename: 'r1.png', mimeType: 'image/png', scope: 'shared' as const, createdAt: '' },
+      { id: 'img-3', name: 'Workshop', type: 'location' as const, description: 'Sunlit windows', filename: 'w1.png', mimeType: 'image/png', scope: 'shared' as const, createdAt: '' },
+      { id: 'img-4', name: 'Extra Image', type: 'style' as const, description: 'Capped out', filename: 'e1.png', mimeType: 'image/png', scope: 'shared' as const, createdAt: '' },
+    ];
+
+    const result = composeShotPrompt(project, scene, shot, sharedAssets);
+    expect(result.referencedAssetIds).toEqual(['img-1', 'img-2', 'img-3']);
+    expect(result.prompt).toContain('Head Potter (character: Teacup hat)');
+    expect(result.prompt).toContain('Robot Helper (character: Brass arms)');
+    expect(result.prompt).toContain('Workshop (location: Sunlit windows)');
+    expect(result.prompt).not.toContain('Extra Image');
+  });
 });

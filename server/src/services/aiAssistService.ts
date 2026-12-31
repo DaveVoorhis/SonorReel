@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
-import type { Project, ProviderSettings, Scene } from '@sonorreel/shared';
+import { mergeAvailableAssets, type Project, type ProviderSettings, type Scene } from '@sonorreel/shared';
 import { resolveVertexLocationForModel } from '../providers/veoProvider.js';
+import { listSharedAssets } from '../storage/libraryStore.js';
 
 export interface EnhanceResult {
   description: string;
@@ -40,12 +41,14 @@ export async function enhanceScenePrompt(opts: {
 }): Promise<EnhanceResult> {
   const { project, scene, settings } = opts;
   const ai = createAssistClient(settings);
+  const availableAssets = mergeAvailableAssets(project.assets, listSharedAssets());
 
   if (ai) {
     try {
       const assetNames = scene.assetIds
-        .map((id) => project.assets.find((a) => a.id === id)?.name)
-        .filter(Boolean)
+        .map((id) => availableAssets.find((a) => a.id === id))
+        .filter((a): a is NonNullable<typeof a> => Boolean(a))
+        .map((a) => (a.description.trim() ? `${a.name} (${a.type}: ${a.description.trim()})` : `${a.name} (${a.type})`))
         .join(', ');
 
       const prompt = [
@@ -85,7 +88,7 @@ export async function enhanceScenePrompt(opts: {
   // Deterministic offline enhancer for Mock Studio mode or when no API key is configured.
   const firstLyric = scene.lyrics.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? '';
   const assetRefs = scene.assetIds
-    .map((id) => project.assets.find((a) => a.id === id)?.name)
+    .map((id) => availableAssets.find((a) => a.id === id)?.name)
     .filter(Boolean);
   const subject = assetRefs.length > 0 ? assetRefs.join(' inside ') : 'the central protagonist';
   const baseDesc = scene.description.trim()

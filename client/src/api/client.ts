@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type {
   AssembleOptions,
+  AssetRef,
   AssetType,
   AudioPeaks,
   FxRatesPayload,
@@ -37,6 +38,17 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 export function mediaUrl(projectId: string, category: 'audio' | 'assets' | 'keyframes' | 'clips' | 'renders', filename: string, download = false): string {
   const base = `/media/${encodeURIComponent(projectId)}/${category}/${encodeURIComponent(filename)}`;
   return download ? `${base}?download=1` : base;
+}
+
+export function assetMediaUrl(
+  projectId: string,
+  asset: Pick<AssetRef, 'filename' | 'scope'>,
+): string | null {
+  if (!asset.filename) return null;
+  if (asset.scope === 'shared') {
+    return `/media/library/${encodeURIComponent(asset.filename)}`;
+  }
+  return mediaUrl(projectId, 'assets', asset.filename);
 }
 
 export function formatTime(sec: number): string {
@@ -135,19 +147,141 @@ export const api = {
   getPeaks: (projectId: string) =>
     requestJson<AudioPeaks>(`/api/projects/${encodeURIComponent(projectId)}/audio/peaks`),
 
-  uploadAsset: (projectId: string, opts: { file: File; name: string; type: AssetType; description: string }) => {
-    const fd = new FormData();
-    fd.append('image', opts.file);
-    fd.append('name', opts.name);
-    fd.append('type', opts.type);
-    fd.append('description', opts.description);
-    return requestJson<Project>(`/api/projects/${encodeURIComponent(projectId)}/assets`, {
+  uploadAsset: (
+    projectId: string,
+    opts: { file?: File | null; name: string; type: AssetType; description: string },
+  ) => {
+    const url = `/api/projects/${encodeURIComponent(projectId)}/assets`;
+    if (opts.file) {
+      const fd = new FormData();
+      fd.append('image', opts.file);
+      fd.append('name', opts.name);
+      fd.append('type', opts.type);
+      fd.append('description', opts.description);
+      return requestJson<Project>(url, { method: 'POST', body: fd });
+    }
+    return requestJson<Project>(url, {
       method: 'POST',
-      body: fd,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: opts.name,
+        type: opts.type,
+        description: opts.description,
+      }),
     });
   },
+  updateAsset: (
+    projectId: string,
+    assetId: string,
+    patch: {
+      name?: string;
+      type?: AssetType;
+      description?: string;
+      file?: File | null;
+      clearImage?: boolean;
+    },
+  ) => {
+    const url = `/api/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}`;
+    if (patch.file) {
+      const fd = new FormData();
+      fd.append('image', patch.file);
+      if (patch.name !== undefined) fd.append('name', patch.name);
+      if (patch.type !== undefined) fd.append('type', patch.type);
+      if (patch.description !== undefined) fd.append('description', patch.description);
+      return requestJson<Project>(url, { method: 'PATCH', body: fd });
+    }
+    return requestJson<Project>(url, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.type !== undefined ? { type: patch.type } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.clearImage ? { clearImage: true } : {}),
+      }),
+    });
+  },
+  generateAssetImage: (projectId: string, assetId: string) =>
+    requestJson<{ project: Project; asset: AssetRef; costUsd: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}/generate-image`,
+      { method: 'POST' },
+    ),
+  shareAsset: (projectId: string, assetId: string) =>
+    requestJson<{ project: Project; sharedAsset: AssetRef }>(
+      `/api/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}/share`,
+      { method: 'POST' },
+    ),
+  copySharedAssetToProject: (projectId: string, sharedAssetId: string) =>
+    requestJson<{ project: Project; asset: AssetRef }>(
+      `/api/projects/${encodeURIComponent(projectId)}/assets/from-library/${encodeURIComponent(sharedAssetId)}`,
+      { method: 'POST' },
+    ),
   deleteAsset: (projectId: string, assetId: string) =>
     requestJson<Project>(`/api/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}`, {
+      method: 'DELETE',
+    }),
+
+  listSharedAssets: () => requestJson<AssetRef[]>('/api/library/assets'),
+  createSharedAsset: (opts: { file?: File | null; name: string; type: AssetType; description: string }) => {
+    if (opts.file) {
+      const fd = new FormData();
+      fd.append('image', opts.file);
+      fd.append('name', opts.name);
+      fd.append('type', opts.type);
+      fd.append('description', opts.description);
+      return requestJson<AssetRef>('/api/library/assets', { method: 'POST', body: fd });
+    }
+    return requestJson<AssetRef>('/api/library/assets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: opts.name,
+        type: opts.type,
+        description: opts.description,
+      }),
+    });
+  },
+  updateSharedAsset: (
+    assetId: string,
+    patch: {
+      name?: string;
+      type?: AssetType;
+      description?: string;
+      file?: File | null;
+      clearImage?: boolean;
+    },
+  ) => {
+    const url = `/api/library/assets/${encodeURIComponent(assetId)}`;
+    if (patch.file) {
+      const fd = new FormData();
+      fd.append('image', patch.file);
+      if (patch.name !== undefined) fd.append('name', patch.name);
+      if (patch.type !== undefined) fd.append('type', patch.type);
+      if (patch.description !== undefined) fd.append('description', patch.description);
+      return requestJson<AssetRef>(url, { method: 'PATCH', body: fd });
+    }
+    return requestJson<AssetRef>(url, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.type !== undefined ? { type: patch.type } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.clearImage ? { clearImage: true } : {}),
+      }),
+    });
+  },
+  generateSharedAssetImage: (assetId: string, projectId?: string) =>
+    requestJson<{ asset: AssetRef; costUsd: number }>(
+      `/api/library/assets/${encodeURIComponent(assetId)}/generate-image`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(projectId ? { projectId } : {}),
+      },
+    ),
+  deleteSharedAsset: (assetId: string) =>
+    requestJson<{ ok: boolean }>(`/api/library/assets/${encodeURIComponent(assetId)}`, {
       method: 'DELETE',
     }),
 

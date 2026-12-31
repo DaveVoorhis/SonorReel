@@ -11,8 +11,10 @@ import {
 } from 'lucide-react';
 import {
   buildScenesFromLrc,
+  mergeAvailableAssets,
   parseLrc,
   reconcileSceneShots,
+  type AssetRef,
   type Job,
   type Project,
   type PublicSettings,
@@ -47,6 +49,7 @@ const PACING_OPTIONS: Array<{ value: ScenePacing; label: string; maxSec: number 
 
 interface TranscribeModalProps {
   project: Project;
+  sharedAssets?: AssetRef[];
   settings: PublicSettings | null;
   jobs: Job[];
   onClose: () => void;
@@ -58,6 +61,7 @@ interface TranscribeModalProps {
 
 export const TranscribeModal: React.FC<TranscribeModalProps> = ({
   project,
+  sharedAssets,
   settings,
   jobs,
   onClose,
@@ -153,11 +157,12 @@ export const TranscribeModal: React.FC<TranscribeModalProps> = ({
     const duration = project.audio?.durationSec ?? 24;
     const pacingMax = PACING_OPTIONS.find((p) => p.value === pacing)?.maxSec ?? 10;
     let i = 0;
+    const availableAssets = mergeAvailableAssets(project.assets, sharedAssets ?? []);
     const drafts = buildScenesFromLrc(parseLrc(editedLrc), duration, () => `tr-${Date.now().toString(36)}-${++i}`, {
       maxSceneDurationSec: pacingMax,
     }).map((s) => ({
       ...s,
-      shots: reconcileSceneShots(s, project.styleBible, () => `sh-${Date.now().toString(36)}-${++i}`),
+      shots: reconcileSceneShots(s, project.styleBible, () => `sh-${Date.now().toString(36)}-${++i}`, availableAssets),
     }));
     setApplying(true);
     setError(null);

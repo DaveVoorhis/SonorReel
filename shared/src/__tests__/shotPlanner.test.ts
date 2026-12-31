@@ -106,4 +106,43 @@ describe('reconcileSceneShots', () => {
     expect(reconciled[1].id).toBe('shot-1');
     expect(reconciled[1].targetDurationSec).toBe(4);
   });
+
+  it('locks 720p shots to 8s only when attached assets have images', () => {
+    const baseScene: Scene = {
+      id: 'scene-2',
+      title: 'Intro',
+      startSec: 0,
+      endSec: 6,
+      lyrics: '',
+      description: 'Character walks in',
+      mood: 'warm',
+      cameraMove: 'static',
+      transitionIn: 'cut',
+      transitionDurationSec: 0,
+      assetIds: ['char-txt'],
+      continuityFromPrevious: false,
+      shots: [],
+    };
+    const textOnlyAssets = [
+      { id: 'char-txt', name: 'Maya', type: 'character' as const, description: 'Blue coat', createdAt: '' },
+    ];
+    const unlocked = reconcileSceneShots(baseScene, baseStyle, () => 's-1', textOnlyAssets);
+    expect(unlocked).toHaveLength(1);
+    expect(unlocked[0].requestDurationSec).toBe(6);
+
+    const imageBackedAssets = [
+      {
+        id: 'char-txt',
+        name: 'Maya',
+        type: 'character' as const,
+        description: 'Blue coat',
+        filename: 'maya.png',
+        mimeType: 'image/png',
+        createdAt: '',
+      },
+    ];
+    const locked = reconcileSceneShots(baseScene, baseStyle, () => 's-2', imageBackedAssets);
+    expect(locked).toHaveLength(1);
+    expect(locked[0].requestDurationSec).toBe(8);
+  });
 });

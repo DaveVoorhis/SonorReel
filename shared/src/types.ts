@@ -15,14 +15,16 @@ export type CameraMove =
   | 'handheld'
   | 'aerial-crane';
 export type AssetType = 'character' | 'location' | 'style';
+export type AssetScope = 'project' | 'shared';
 
 export interface AssetRef {
   id: string;
   name: string;
   type: AssetType;
   description: string;
-  filename: string;
-  mimeType: string;
+  filename?: string;
+  mimeType?: string;
+  scope?: AssetScope;
   createdAt: string;
 }
 
