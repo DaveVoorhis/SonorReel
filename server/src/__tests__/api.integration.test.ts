@@ -337,4 +337,62 @@ describe('SonorReel API end-to-end (Mock Studio)', () => {
     expect(done.status).toBe('failed');
     expect(done.error ?? '').toMatch(/not downloaded|whisper-cli is not installed/i);
   });
+
+  it('uses updated scene description immediately in subsequent keyframe promptUsed', async () => {
+    const createRes = await request(app)
+      .post('/api/projects')
+      .send({ name: 'Prompt Update Test' })
+      .expect(201);
+    const created = createRes.body as Project;
+
+    const initialRes = await request(app)
+      .put(`/api/projects/${created.id}/scenes`)
+      .send({
+        scenes: [
+          {
+            id: 'sc-prompt-1',
+            title: 'Opening',
+            startSec: 0,
+            endSec: 6,
+            lyrics: '',
+            description: 'Old stale scene wording.',
+            mood: 'Warm amber',
+            cameraMove: 'static',
+            transitionIn: 'cut',
+            transitionDurationSec: 0,
+            tierOverride: null,
+            assetIds: [],
+            continuityFromPrevious: false,
+          },
+        ],
+      })
+      .expect(200);
+    const initialProject = initialRes.body as Project;
+    const shotId = initialProject.scenes[0].shots[0].id;
+
+    const updatedRes = await request(app)
+      .put(`/api/projects/${created.id}/scenes`)
+      .send({
+        scenes: [
+          {
+            ...initialProject.scenes[0],
+            description: 'Brand new revised scene wording.',
+          },
+        ],
+      })
+      .expect(200);
+    expect(updatedRes.body.scenes[0].description).toBe('Brand new revised scene wording.');
+
+    const kfJobRes = await request(app)
+      .post(`/api/projects/${created.id}/shots/${shotId}/generate-keyframe`)
+      .expect(202);
+    const [kfDone] = await waitForJobs(created.id, [kfJobRes.body.id], 30_000);
+    expect(kfDone.status, kfDone.error).toBe('completed');
+
+    const fresh = (await request(app).get(`/api/projects/${created.id}`).expect(200)).body as Project;
+    const take = fresh.scenes[0].shots[0].keyframeTakes[0];
+    expect(take).toBeDefined();
+    expect(take.promptUsed).toContain('Brand new revised scene wording.');
+    expect(take.promptUsed).not.toContain('Old stale scene wording');
+  });
 });

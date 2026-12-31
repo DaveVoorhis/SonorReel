@@ -65,4 +65,61 @@ describe('composeShotPrompt', () => {
     expect(result.prompt).not.toContain('Should be capped out');
     expect(result.negativePrompt).toBe('lowres, watermark, blurry text');
   });
+
+  it('uses updated description without stale text and avoids double periods', () => {
+    const shot: Shot = {
+      id: 'sh-1',
+      index: 0,
+      targetDurationSec: 6,
+      requestDurationSec: 6,
+      continuityMode: 'independent',
+      keyframeTakes: [],
+      clipTakes: [],
+    };
+    const originalScene: Scene = {
+      id: 'sc-1',
+      title: 'Workshop',
+      startSec: 0,
+      endSec: 6,
+      lyrics: '',
+      description: 'Old draft description text.',
+      mood: 'Warm sepia.',
+      cameraMove: 'static',
+      transitionIn: 'cut',
+      transitionDurationSec: 0,
+      assetIds: [],
+      continuityFromPrevious: false,
+      shots: [shot],
+    };
+    const updatedScene: Scene = {
+      ...originalScene,
+      description: 'New vivid workshop description.',
+    };
+    const project: Project = {
+      id: 'p1',
+      name: 'Pottery Song',
+      createdAt: '',
+      updatedAt: '',
+      audio: null,
+      styleBible: {
+        visualStyle: 'Cinematic film grain.',
+        colorPalette: ' Sepia-toned, antique feel.',
+        cinematography: '35mm anamorphic lens.',
+        negativePrompt: '',
+        aspectRatio: '16:9',
+        defaultResolution: '720p',
+        defaultTier: 'fast',
+        generateAudio: false,
+      },
+      assets: [],
+      scenes: [updatedScene],
+      renders: [],
+    };
+
+    const result = composeShotPrompt(project, updatedScene, shot);
+    expect(result.prompt).toContain('New vivid workshop description.');
+    expect(result.prompt).not.toContain('Old draft description text');
+    expect(result.prompt).toContain('Color palette: Sepia-toned, antique feel.');
+    expect(result.prompt).not.toContain('..');
+  });
 });

@@ -55,6 +55,28 @@ export function App() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeProjectRef = useRef<Project | null>(activeProject);
   activeProjectRef.current = activeProject;
+  const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const pendingSavesRef = useRef(0);
+  const flushDraftRef = useRef<(() => Promise<void>) | null>(null);
+
+  const enqueueSave = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+    pendingSavesRef.current += 1;
+    const next = saveChainRef.current.then(fn, fn);
+    saveChainRef.current = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next.finally(() => {
+      pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
+    });
+  }, []);
+
+  const flushPendingSaves = useCallback(async (): Promise<void> => {
+    if (flushDraftRef.current) {
+      await flushDraftRef.current();
+    }
+    await saveChainRef.current;
+  }, []);
 
   const showError = useCallback((err: unknown) => {
     const msg = err instanceof Error ? err.message : String(err);
@@ -129,13 +151,18 @@ export function App() {
   }, []);
 
   const handleProjectChanged = useCallback(() => {
-    if (activeProject?.id) {
-      void api.getProject(activeProject.id).then((proj) => {
-        setActiveProject(proj);
-        void refreshProjectsList();
-      });
-    }
-  }, [activeProject?.id, refreshProjectsList]);
+    const projectId = activeProjectRef.current?.id;
+    if (!projectId || pendingSavesRef.current > 0) return;
+    void api.getProject(projectId).then((proj) => {
+      if (pendingSavesRef.current > 0) return;
+      const current = activeProjectRef.current;
+      if (!current || current.id !== proj.id) return;
+      if (current.updatedAt && proj.updatedAt < current.updatedAt) return;
+      activeProjectRef.current = proj;
+      setActiveProject(proj);
+      void refreshProjectsList();
+    });
+  }, [refreshProjectsList]);
 
   useProjectEvents(activeProject?.id ?? null, handleJobEvent, handleProjectChanged);
 
@@ -206,20 +233,24 @@ export function App() {
   }, []);
 
   const commitScenes = useCallback(
-    async (scenes: Scene[]): Promise<Project | null> => {
-      const current = activeProjectRef.current;
-      if (!current) return null;
-      try {
-        const updated = await api.saveScenes(current.id, scenes);
-        activeProjectRef.current = updated;
-        setActiveProject(updated);
-        return updated;
-      } catch (err) {
-        showError(err);
-        return null;
-      }
-    },
-    [showError],
+    async (scenes: Scene[]): Promise<Project | null> =>
+      enqueueSave(async () => {
+        const current = activeProjectRef.current;
+        if (!current) return null;
+        try {
+          const optimistic = { ...current, scenes };
+          activeProjectRef.current = optimistic;
+          setActiveProject(optimistic);
+          const updated = await api.saveScenes(current.id, scenes);
+          activeProjectRef.current = updated;
+          setActiveProject(updated);
+          return updated;
+        } catch (err) {
+          showError(err);
+          return null;
+        }
+      }),
+    [enqueueSave, showError],
   );
 
   const handleSplitAtPlayhead = useCallback(() => {
@@ -341,24 +372,70 @@ export function App() {
     void commitScenes(next);
   };
 
-  const handleUpdateSingleScene = async (updatedScene: Scene): Promise<void> => {
-    const current = activeProjectRef.current;
-    if (!current) return;
-    const next = current.scenes.map((s) => (s.id === updatedScene.id ? updatedScene : s));
-    await commitScenes(next);
-  };
+  const handleUpdateSingleScene = useCallback(
+    (updatedScene: Scene): Promise<void> =>
+      enqueueSave(async () => {
+        const current = activeProjectRef.current;
+        if (!current) return;
+        const next = current.scenes.map((s) => (s.id === updatedScene.id ? updatedScene : s));
+        try {
+          const optimistic = { ...current, scenes: next };
+          activeProjectRef.current = optimistic;
+          setActiveProject(optimistic);
+          const updated = await api.saveScenes(current.id, next);
+          activeProjectRef.current = updated;
+          setActiveProject(updated);
+        } catch (err) {
+          showError(err);
+        }
+      }).then(() => undefined),
+    [enqueueSave, showError],
+  );
+
+  const handleUpdateShot = useCallback(
+    (
+      shotId: string,
+      patch: {
+        promptOverride?: string;
+        continuityMode?: 'independent' | 'last-frame';
+        activeKeyframeTakeId?: string;
+        activeClipTakeId?: string;
+      },
+    ): Promise<void> =>
+      enqueueSave(async () => {
+        const current = activeProjectRef.current;
+        if (!current) return;
+        try {
+          const updated = await api.updateShot(current.id, shotId, patch);
+          activeProjectRef.current = updated;
+          setActiveProject(updated);
+        } catch (err) {
+          showError(err);
+        }
+      }),
+    [enqueueSave, showError],
+  );
 
   const handleEnhanceScene = async (sceneId: string): Promise<string | null> => {
+    await flushPendingSaves();
     const current = activeProjectRef.current;
     if (!current) return null;
     try {
       const enhanced = await api.enhanceScene(current.id, sceneId);
-      const latest = activeProjectRef.current;
-      if (!latest || latest.id !== current.id) return null;
-      const next = latest.scenes.map((s) =>
-        s.id === sceneId ? { ...s, description: enhanced.description, mood: enhanced.mood } : s,
-      );
-      const saved = await commitScenes(next);
+      const saved = await enqueueSave(async () => {
+        const latest = activeProjectRef.current;
+        if (!latest || latest.id !== current.id) return null;
+        const next = latest.scenes.map((s) =>
+          s.id === sceneId ? { ...s, description: enhanced.description, mood: enhanced.mood } : s,
+        );
+        const optimistic = { ...latest, scenes: next };
+        activeProjectRef.current = optimistic;
+        setActiveProject(optimistic);
+        const updated = await api.saveScenes(latest.id, next);
+        activeProjectRef.current = updated;
+        setActiveProject(updated);
+        return updated;
+      });
       showInfo(enhanced.usedGemini ? 'Enhanced with Gemini!' : 'Enhanced with offline cinematic director.');
       return saved ? enhanced.description : null;
     } catch (err) {
@@ -479,7 +556,9 @@ export function App() {
             onSeek={handleSeek}
             onTogglePlay={handleTogglePlay}
             onToggleLoopScene={() => setLoopScene((v) => !v)}
-            onSelectScene={setSelectedSceneId}
+            onSelectScene={(sceneId) => {
+              void flushPendingSaves().then(() => setSelectedSceneId(sceneId));
+            }}
             onCommitScenes={(scenes) => void commitScenes(scenes)}
             onAddScene={handleAddScene}
             onSplitAtPlayhead={handleSplitAtPlayhead}
@@ -510,31 +589,32 @@ export function App() {
                   provider={provider}
                   currencyConfig={currencyConfig}
                   jobs={jobs}
+                  flushDraftRef={flushDraftRef}
                   onSelectShot={setSelectedShotId}
                   onUpdateScene={handleUpdateSingleScene}
                   onEnhanceScene={handleEnhanceScene}
                   onGenerateKeyframe={(shotId) => {
-                    void api.generateKeyframe(activeProject.id, shotId).catch(showError);
+                    void flushPendingSaves().then(() => {
+                      const current = activeProjectRef.current;
+                      if (!current) return;
+                      void api.generateKeyframe(current.id, shotId).catch(showError);
+                    });
                   }}
                   onGenerateClip={(shotId) => {
-                    void api.generateClip(activeProject.id, shotId).catch(showError);
+                    void flushPendingSaves().then(() => {
+                      const current = activeProjectRef.current;
+                      if (!current) return;
+                      void api.generateClip(current.id, shotId).catch(showError);
+                    });
                   }}
                   onSelectTake={(shotId, kind, takeId) => {
                     const patch =
                       kind === 'keyframe'
                         ? { activeKeyframeTakeId: takeId }
                         : { activeClipTakeId: takeId };
-                    void api
-                      .updateShot(activeProject.id, shotId, patch)
-                      .then(setActiveProject)
-                      .catch(showError);
+                    void handleUpdateShot(shotId, patch);
                   }}
-                  onUpdateShot={(shotId, patch) => {
-                    void api
-                      .updateShot(activeProject.id, shotId, patch)
-                      .then(setActiveProject)
-                      .catch(showError);
-                  }}
+                  onUpdateShot={handleUpdateShot}
                 />
               ) : (
                 <div className="flex h-full items-center justify-center text-sm text-slate-500">
@@ -551,16 +631,24 @@ export function App() {
                 jobs={jobs}
                 audioRef={audioRef}
                 onGenerateAllKeyframes={() => {
-                  void api
-                    .generateAll(activeProject.id, 'keyframes', true)
-                    .then((res) => showInfo(`Queued ${res.count} keyframe job(s).`))
-                    .catch(showError);
+                  void flushPendingSaves().then(() => {
+                    const current = activeProjectRef.current;
+                    if (!current) return;
+                    void api
+                      .generateAll(current.id, 'keyframes', true)
+                      .then((res) => showInfo(`Queued ${res.count} keyframe job(s).`))
+                      .catch(showError);
+                  });
                 }}
                 onGenerateAllClips={() => {
-                  void api
-                    .generateAll(activeProject.id, 'clips', true)
-                    .then((res) => showInfo(`Queued ${res.count} clip job(s).`))
-                    .catch(showError);
+                  void flushPendingSaves().then(() => {
+                    const current = activeProjectRef.current;
+                    if (!current) return;
+                    void api
+                      .generateAll(current.id, 'clips', true)
+                      .then((res) => showInfo(`Queued ${res.count} clip job(s).`))
+                      .catch(showError);
+                  });
                 }}
                 onGoToExport={() => setActiveTab('export')}
                 onCancelJob={(jobId) => {
@@ -602,7 +690,10 @@ export function App() {
             jobs={jobs}
             onAssemble={async (options: AssembleOptions) => {
               try {
-                await api.assemble(activeProject.id, options);
+                await flushPendingSaves();
+                const current = activeProjectRef.current;
+                if (!current) return;
+                await api.assemble(current.id, options);
                 showInfo('Video assembly started…');
               } catch (err) {
                 showError(err);

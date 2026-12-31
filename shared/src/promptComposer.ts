@@ -18,16 +18,23 @@ export interface ComposedPrompt {
   referencedAssetIds: string[];
 }
 
+function trimTrailingPeriods(text: string): string {
+  return text.trim().replace(/\.+$/, '');
+}
+
 export function composeShotPrompt(project: Project, scene: Scene, shot: Shot): ComposedPrompt {
   const parts: string[] = [];
 
-  const mainVisual = (shot.promptOverride?.trim() || scene.description.trim() || scene.title.trim());
+  const mainVisual = trimTrailingPeriods(
+    shot.promptOverride?.trim() || scene.description.trim() || scene.title.trim(),
+  );
   if (mainVisual) {
-    parts.push(mainVisual.endsWith('.') ? mainVisual : `${mainVisual}.`);
+    parts.push(`${mainVisual}.`);
   }
 
-  if (scene.mood.trim()) {
-    parts.push(`Mood and lighting: ${scene.mood.trim()}.`);
+  const mood = trimTrailingPeriods(scene.mood);
+  if (mood) {
+    parts.push(`Mood and lighting: ${mood}.`);
   }
 
   parts.push(`Camera movement: ${CAMERA_PHRASING[scene.cameraMove] ?? scene.cameraMove}.`);
@@ -58,14 +65,17 @@ export function composeShotPrompt(project: Project, scene: Scene, shot: Shot): C
   }
 
   const { visualStyle, colorPalette, cinematography, negativePrompt, aspectRatio } = project.styleBible;
-  if (visualStyle.trim()) {
-    parts.push(`Visual style: ${visualStyle.trim()}.`);
+  const cleanStyle = trimTrailingPeriods(visualStyle);
+  if (cleanStyle) {
+    parts.push(`Visual style: ${cleanStyle}.`);
   }
-  if (colorPalette.trim()) {
-    parts.push(`Color palette: ${colorPalette.trim()}.`);
+  const cleanPalette = trimTrailingPeriods(colorPalette);
+  if (cleanPalette) {
+    parts.push(`Color palette: ${cleanPalette}.`);
   }
-  if (cinematography.trim()) {
-    parts.push(`Cinematography: ${cinematography.trim()}.`);
+  const cleanCine = trimTrailingPeriods(cinematography);
+  if (cleanCine) {
+    parts.push(`Cinematography: ${cleanCine}.`);
   }
 
   if (shot.index > 0 || scene.continuityFromPrevious) {

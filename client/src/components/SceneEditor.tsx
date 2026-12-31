@@ -56,13 +56,14 @@ interface SceneEditorProps {
   provider: ProviderId;
   currencyConfig: CurrencyDisplayConfig;
   jobs: Job[];
+  flushDraftRef?: React.RefObject<(() => Promise<void>) | null>;
   onSelectShot: (shotId: string) => void;
   onUpdateScene: (scene: Scene) => void | Promise<void>;
   onEnhanceScene: (sceneId: string) => Promise<string | null>;
   onGenerateKeyframe: (shotId: string) => void;
   onGenerateClip: (shotId: string) => void;
   onSelectTake: (shotId: string, kind: 'keyframe' | 'clip', takeId: string) => void;
-  onUpdateShot: (shotId: string, patch: { promptOverride?: string; continuityMode?: 'independent' | 'last-frame' }) => void;
+  onUpdateShot: (shotId: string, patch: { promptOverride?: string; continuityMode?: 'independent' | 'last-frame' }) => void | Promise<void>;
 }
 
 export const SceneEditor: React.FC<SceneEditorProps> = ({
@@ -73,6 +74,7 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
   provider,
   currencyConfig,
   jobs,
+  flushDraftRef,
   onSelectShot,
   onUpdateScene,
   onEnhanceScene,
@@ -82,25 +84,105 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
   onUpdateShot,
 }) => {
   const [draft, setDraft] = useState<Scene>(scene);
+  const sceneRef = useRef<Scene>(scene);
+  sceneRef.current = scene;
   const draftRef = useRef<Scene>(draft);
   draftRef.current = draft;
+  const dirtyFieldsRef = useRef<Set<keyof Scene>>(new Set());
+  const [shotOverrideDrafts, setShotOverrideDrafts] = useState<Record<string, string>>({});
+  const shotOverrideDraftsRef = useRef<Record<string, string>>(shotOverrideDrafts);
+  shotOverrideDraftsRef.current = shotOverrideDrafts;
+  const onUpdateSceneRef = useRef(onUpdateScene);
+  onUpdateSceneRef.current = onUpdateScene;
+  const onUpdateShotRef = useRef(onUpdateShot);
+  onUpdateShotRef.current = onUpdateShot;
   const [enhancing, setEnhancing] = useState(false);
   const [expandedPromptShotId, setExpandedPromptShotId] = useState<string | null>(null);
   const [zoomedField, setZoomedField] = useState<SceneTextField | null>(null);
 
   useEffect(() => {
-    setDraft(scene);
+    if (scene.id !== draftRef.current.id) {
+      dirtyFieldsRef.current.clear();
+      draftRef.current = scene;
+      setDraft(scene);
+      setShotOverrideDrafts({});
+      shotOverrideDraftsRef.current = {};
+      return;
+    }
+    if (dirtyFieldsRef.current.size === 0) {
+      draftRef.current = scene;
+      setDraft(scene);
+      return;
+    }
+    const merged: Scene = { ...scene };
+    const mergedRecord = merged as unknown as Record<string, unknown>;
+    const localRecord = draftRef.current as unknown as Record<string, unknown>;
+    for (const field of dirtyFieldsRef.current) {
+      mergedRecord[field] = localRecord[field];
+    }
+    draftRef.current = merged;
+    setDraft(merged);
   }, [scene]);
 
   useEffect(() => {
     setZoomedField(null);
   }, [scene.id]);
 
-  const commit = (next: Scene) => {
+  const updateDraftField = <K extends keyof Scene>(field: K, value: Scene[K]) => {
+    dirtyFieldsRef.current.add(field);
+    const next: Scene = { ...draftRef.current, [field]: value };
     draftRef.current = next;
     setDraft(next);
-    return onUpdateScene(next);
   };
+
+  const commit = (next: Scene): Promise<void> => {
+    dirtyFieldsRef.current.clear();
+    draftRef.current = next;
+    setDraft(next);
+    return Promise.resolve(onUpdateSceneRef.current(next));
+  };
+
+  const commitFieldIfDirty = (field: keyof Scene) => {
+    if (!dirtyFieldsRef.current.has(field)) return;
+    void commit(draftRef.current);
+  };
+
+  const flushPendingEdits = async (): Promise<void> => {
+    const tasks: Array<Promise<void>> = [];
+    if (dirtyFieldsRef.current.size > 0) {
+      tasks.push(commit(draftRef.current));
+    }
+    const pendingOverrides = { ...shotOverrideDraftsRef.current };
+    const overrideIds = Object.keys(pendingOverrides);
+    if (overrideIds.length > 0) {
+      shotOverrideDraftsRef.current = {};
+      setShotOverrideDrafts({});
+      for (const id of overrideIds) {
+        const val = pendingOverrides[id];
+        const existingShot = sceneRef.current.shots.find((s) => s.id === id);
+        if (existingShot && val !== (existingShot.promptOverride ?? '')) {
+          tasks.push(Promise.resolve(onUpdateShotRef.current(id, { promptOverride: val })));
+        }
+      }
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+    }
+  };
+
+  const flushPendingEditsRef = useRef(flushPendingEdits);
+  flushPendingEditsRef.current = flushPendingEdits;
+
+  useEffect(() => {
+    if (!flushDraftRef) return;
+    const fn = () => flushPendingEditsRef.current();
+    flushDraftRef.current = fn;
+    return () => {
+      if (flushDraftRef.current === fn) {
+        flushDraftRef.current = null;
+      }
+    };
+  }, [flushDraftRef]);
 
   const commitField = async (field: SceneTextField, value: string) => {
     const next: Scene = { ...draftRef.current, [field]: value };
@@ -108,16 +190,17 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
   };
 
   const toggleAsset = (assetId: string) => {
-    const exists = draft.assetIds.includes(assetId);
+    const current = draftRef.current;
+    const exists = current.assetIds.includes(assetId);
     let nextIds: string[];
     if (exists) {
-      nextIds = draft.assetIds.filter((id) => id !== assetId);
-    } else if (draft.assetIds.length >= 3) {
-      nextIds = [...draft.assetIds.slice(1), assetId];
+      nextIds = current.assetIds.filter((id) => id !== assetId);
+    } else if (current.assetIds.length >= 3) {
+      nextIds = [...current.assetIds.slice(1), assetId];
     } else {
-      nextIds = [...draft.assetIds, assetId];
+      nextIds = [...current.assetIds, assetId];
     }
-    commit({ ...draft, assetIds: nextIds });
+    void commit({ ...current, assetIds: nextIds });
   };
 
   const activeJobsByShot = useMemo(() => {
@@ -133,6 +216,7 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
   const handleEnhance = async (): Promise<string | null> => {
     setEnhancing(true);
     try {
+      await flushPendingEditsRef.current();
       return await onEnhanceScene(scene.id);
     } finally {
       setEnhancing(false);
@@ -150,8 +234,8 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
           <input
             type="text"
             value={draft.title}
-            onChange={(e) => setDraft({ ...draft, title: e.target.value })}
-            onBlur={() => commit(draft)}
+            onChange={(e) => updateDraftField('title', e.target.value)}
+            onBlur={() => commitFieldIfDirty('title')}
             aria-label="Scene title"
             className="w-56 rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-base font-semibold text-white outline-none transition hover:border-[#2a3040] focus:border-indigo-500 focus:bg-[#1c202c]"
           />
@@ -165,8 +249,8 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
               step="0.1"
               min={0}
               value={draft.startSec}
-              onChange={(e) => setDraft({ ...draft, startSec: Number(e.target.value) })}
-              onBlur={() => commit(draft)}
+              onChange={(e) => updateDraftField('startSec', Number(e.target.value))}
+              onBlur={() => commitFieldIfDirty('startSec')}
               className="w-16 rounded-md border border-[#2a3040] bg-[#0b0d12] px-1.5 py-1 text-xs text-slate-100 outline-none focus:border-amber-500"
             />
           </label>
@@ -178,8 +262,8 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
               step="0.1"
               min={draft.startSec + 0.5}
               value={draft.endSec}
-              onChange={(e) => setDraft({ ...draft, endSec: Number(e.target.value) })}
-              onBlur={() => commit(draft)}
+              onChange={(e) => updateDraftField('endSec', Number(e.target.value))}
+              onBlur={() => commitFieldIfDirty('endSec')}
               className="w-16 rounded-md border border-[#2a3040] bg-[#0b0d12] px-1.5 py-1 text-xs text-slate-100 outline-none focus:border-amber-500"
             />
           </label>
@@ -214,10 +298,8 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
             id={`scene-lyrics-${scene.id}`}
             rows={3}
             value={draft.lyrics}
-            onChange={(e) => setDraft({ ...draft, lyrics: e.target.value })}
-            onBlur={() => {
-              if (draft.lyrics !== scene.lyrics) void commit(draft);
-            }}
+            onChange={(e) => updateDraftField('lyrics', e.target.value)}
+            onBlur={() => commitFieldIfDirty('lyrics')}
             placeholder="Paste lyrics sung during this segment…"
             className="w-full resize-none rounded-xl border border-[#2a3040] bg-[#0b0d12] px-3 py-2 text-xs leading-relaxed text-amber-100 placeholder-slate-600 outline-none focus:border-amber-500/70"
           />
@@ -257,10 +339,8 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
             id={`scene-description-${scene.id}`}
             rows={3}
             value={draft.description}
-            onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-            onBlur={() => {
-              if (draft.description !== scene.description) void commit(draft);
-            }}
+            onChange={(e) => updateDraftField('description', e.target.value)}
+            onBlur={() => commitFieldIfDirty('description')}
             placeholder="Describe subject action, environment, lighting, framing…"
             className="w-full resize-none rounded-xl border border-[#2a3040] bg-[#0b0d12] px-3 py-2 text-xs leading-relaxed text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500"
           />
@@ -274,8 +354,8 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
           <input
             type="text"
             value={draft.mood}
-            onChange={(e) => setDraft({ ...draft, mood: e.target.value })}
-            onBlur={() => commit(draft)}
+            onChange={(e) => updateDraftField('mood', e.target.value)}
+            onBlur={() => commitFieldIfDirty('mood')}
             placeholder="e.g. cyan rain noir"
             className="rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
           />
@@ -285,7 +365,7 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
           <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Camera Move</span>
           <select
             value={draft.cameraMove}
-            onChange={(e) => commit({ ...draft, cameraMove: e.target.value as CameraMove })}
+            onChange={(e) => void commit({ ...draftRef.current, cameraMove: e.target.value as CameraMove })}
             className="rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
           >
             {CAMERA_OPTIONS.map((o) => (
@@ -303,10 +383,10 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
               value={draft.transitionIn}
               onChange={(e) => {
                 const t = e.target.value as TransitionType;
-                commit({
-                  ...draft,
+                void commit({
+                  ...draftRef.current,
                   transitionIn: t,
-                  transitionDurationSec: t === 'cut' ? 0 : draft.transitionDurationSec || 0.6,
+                  transitionDurationSec: t === 'cut' ? 0 : draftRef.current.transitionDurationSec || 0.6,
                 });
               }}
               className="min-w-0 flex-1 rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
@@ -324,8 +404,8 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
                 max={2}
                 step={0.1}
                 value={draft.transitionDurationSec}
-                onChange={(e) => setDraft({ ...draft, transitionDurationSec: Number(e.target.value) })}
-                onBlur={() => commit(draft)}
+                onChange={(e) => updateDraftField('transitionDurationSec', Number(e.target.value))}
+                onBlur={() => commitFieldIfDirty('transitionDurationSec')}
                 title="Transition duration (seconds)"
                 className="w-12 rounded-lg border border-[#2a3040] bg-[#0b0d12] px-1.5 py-1.5 text-center text-xs font-mono-time text-slate-100 outline-none"
               />
@@ -338,8 +418,8 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
           <select
             value={draft.tierOverride ?? ''}
             onChange={(e) =>
-              commit({
-                ...draft,
+              void commit({
+                ...draftRef.current,
                 tierOverride: e.target.value ? (e.target.value as VeoTier) : null,
               })
             }
@@ -387,7 +467,7 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
           <input
             type="checkbox"
             checked={draft.continuityFromPrevious}
-            onChange={(e) => commit({ ...draft, continuityFromPrevious: e.target.checked })}
+            onChange={(e) => void commit({ ...draftRef.current, continuityFromPrevious: e.target.checked })}
             className="h-3.5 w-3.5 rounded accent-amber-500"
           />
           Continue from previous scene&apos;s last frame
@@ -409,9 +489,15 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
           {scene.shots.map((shot: Shot) => {
             const isSelected = shot.id === selectedShotId;
             const job = activeJobsByShot.get(shot.id);
-            const activeCost = estimateShotCost(shot, scene, project, provider);
-            const veoEstCost = estimateShotCost(shot, scene, project, 'veo-vertex');
-            const composed = composeShotPrompt(project, scene, shot);
+            const effectivePromptOverride = shotOverrideDrafts[shot.id] ?? shot.promptOverride ?? '';
+            const hasPromptOverride = effectivePromptOverride.trim().length > 0;
+            const effectiveShot: Shot = {
+              ...shot,
+              promptOverride: effectivePromptOverride.trim() || undefined,
+            };
+            const activeCost = estimateShotCost(shot, draft, project, provider);
+            const veoEstCost = estimateShotCost(shot, draft, project, 'veo-vertex');
+            const composed = composeShotPrompt(project, draft, effectiveShot);
             const isExpanded = expandedPromptShotId === shot.id;
             const hasClip = Boolean(
               shot.activeClipTakeId && shot.clipTakes.some((t) => t.id === shot.activeClipTakeId),
@@ -579,6 +665,11 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
                   >
                     <Wand2 className="h-3 w-3" />
                     Composed Prompt
+                    {hasPromptOverride && (
+                      <span className="ml-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-300">
+                        Override
+                      </span>
+                    )}
                     {isExpanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
                   </button>
                   <label
@@ -610,13 +701,46 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
                         <span className="font-semibold text-slate-400">Negative:</span> {composed.negativePrompt}
                       </p>
                     )}
-                    <input
-                      type="text"
-                      defaultValue={shot.promptOverride ?? ''}
-                      onBlur={(e) => onUpdateShot(shot.id, { promptOverride: e.target.value })}
-                      placeholder="Optional per-shot visual override…"
-                      className="rounded-md border border-[#2a3040] bg-[#141720] px-2 py-1 text-[11px] text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={effectivePromptOverride}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setShotOverrideDrafts((prev) => ({ ...prev, [shot.id]: val }));
+                        }}
+                        onBlur={() => {
+                          const val = shotOverrideDraftsRef.current[shot.id];
+                          if (val === undefined) return;
+                          setShotOverrideDrafts((prev) => {
+                            const next = { ...prev };
+                            delete next[shot.id];
+                            return next;
+                          });
+                          if (val !== (shot.promptOverride ?? '')) {
+                            void onUpdateShot(shot.id, { promptOverride: val });
+                          }
+                        }}
+                        placeholder="Optional per-shot visual override…"
+                        className="min-w-0 flex-1 rounded-md border border-[#2a3040] bg-[#141720] px-2 py-1 text-[11px] text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500"
+                      />
+                      {hasPromptOverride && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShotOverrideDrafts((prev) => {
+                              const next = { ...prev };
+                              delete next[shot.id];
+                              return next;
+                            });
+                            void onUpdateShot(shot.id, { promptOverride: '' });
+                          }}
+                          className="shrink-0 rounded-md border border-[#2a3040] bg-[#141720] px-2 py-1 text-[10px] font-medium text-slate-300 transition hover:border-amber-500/60 hover:text-amber-200"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
