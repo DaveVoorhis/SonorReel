@@ -1,10 +1,36 @@
 import { GoogleGenAI } from '@google/genai';
 import type { Project, ProviderSettings, Scene } from '@sonorreel/shared';
+import { resolveVertexLocationForModel } from '../providers/veoProvider.js';
 
 export interface EnhanceResult {
   description: string;
   mood: string;
   usedGemini: boolean;
+}
+
+export function createAssistClient(settings: ProviderSettings): GoogleGenAI | null {
+  if (settings.activeProvider === 'mock') {
+    return null;
+  }
+  const model = settings.geminiTextModel || 'gemini-3.5-flash';
+  if (settings.activeProvider === 'veo-vertex' && settings.vertexProject) {
+    return new GoogleGenAI({
+      vertexai: true,
+      project: settings.vertexProject,
+      location: resolveVertexLocationForModel(model, settings.vertexLocation),
+    });
+  }
+  if (settings.geminiApiKey) {
+    return new GoogleGenAI({ apiKey: settings.geminiApiKey });
+  }
+  if (settings.vertexProject) {
+    return new GoogleGenAI({
+      vertexai: true,
+      project: settings.vertexProject,
+      location: resolveVertexLocationForModel(model, settings.vertexLocation),
+    });
+  }
+  return null;
 }
 
 export async function enhanceScenePrompt(opts: {
@@ -13,10 +39,10 @@ export async function enhanceScenePrompt(opts: {
   settings: ProviderSettings;
 }): Promise<EnhanceResult> {
   const { project, scene, settings } = opts;
+  const ai = createAssistClient(settings);
 
-  if (settings.geminiApiKey && settings.activeProvider !== 'mock') {
+  if (ai) {
     try {
-      const ai = new GoogleGenAI({ apiKey: settings.geminiApiKey });
       const assetNames = scene.assetIds
         .map((id) => project.assets.find((a) => a.id === id)?.name)
         .filter(Boolean)
@@ -38,7 +64,7 @@ export async function enhanceScenePrompt(opts: {
       ].join('\n');
 
       const response = await ai.models.generateContent({
-        model: settings.geminiTextModel || 'gemini-2.5-flash',
+        model: settings.geminiTextModel || 'gemini-3.5-flash',
         contents: prompt,
       });
 

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import {
   GoogleGenAI,
   VideoGenerationReferenceType,
+  type GenerateImagesConfig,
   type GenerateVideosConfig,
   type VideoGenerationReferenceImage,
 } from '@google/genai';
@@ -9,6 +10,7 @@ import {
   KEYFRAME_IMAGE_COST_USD,
   getPerSecondRate,
   type ProviderSettings,
+  type Resolution,
   type VeoTier,
 } from '@sonorreel/shared';
 import { probeMedia } from '../utils/ffmpeg.js';
@@ -17,8 +19,100 @@ import type {
   GenerateClipResult,
   GenerateKeyframeInput,
   GenerateKeyframeResult,
+  ReferenceImageInput,
   VideoProvider,
 } from './types.js';
+
+export function detectImageMimeType(buf: Buffer, fallback = 'image/png'): string {
+  if (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return 'image/png';
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buf.length >= 12 &&
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return fallback;
+}
+
+export function resolveVertexLocationForModel(
+  model: string,
+  configuredLocation?: string,
+): string {
+  const loc = (configuredLocation ?? '').trim() || 'us-central1';
+  if (/^gemini-3/i.test(model) && loc !== 'global' && loc !== 'us' && loc !== 'eu') {
+    return 'global';
+  }
+  return loc;
+}
+
+export function resolveReferenceType(
+  assetType: ReferenceImageInput['type'],
+  model: string,
+): VideoGenerationReferenceType {
+  // Veo 3.1 rejects STYLE reference images; only ASSET is supported on 3.1 models.
+  if (assetType === 'style' && !model.startsWith('veo-3.1')) {
+    return VideoGenerationReferenceType.STYLE;
+  }
+  return VideoGenerationReferenceType.ASSET;
+}
+
+export function buildGenerateImagesConfig(
+  providerId: 'veo-gemini' | 'veo-vertex',
+  input: Pick<GenerateKeyframeInput, 'aspectRatio' | 'negativePrompt' | 'signal'>,
+): GenerateImagesConfig {
+  const config: GenerateImagesConfig = {
+    numberOfImages: 1,
+    aspectRatio: input.aspectRatio,
+    outputMimeType: 'image/png',
+    abortSignal: input.signal,
+  };
+  // @google/genai throws if negativePrompt is passed on the Gemini Developer API.
+  if (providerId === 'veo-vertex' && input.negativePrompt) {
+    config.negativePrompt = input.negativePrompt;
+  }
+  return config;
+}
+
+export function buildGenerateVideosConfig(
+  providerId: 'veo-gemini' | 'veo-vertex',
+  input: Pick<GenerateClipInput, 'aspectRatio' | 'durationSec' | 'negativePrompt' | 'seed' | 'signal'>,
+  resolution: Resolution,
+  generateAudio: boolean,
+): GenerateVideosConfig {
+  const config: GenerateVideosConfig = {
+    numberOfVideos: 1,
+    aspectRatio: input.aspectRatio,
+    resolution,
+    durationSeconds: input.durationSec,
+    negativePrompt: input.negativePrompt || undefined,
+    abortSignal: input.signal,
+  };
+  // @google/genai throws if seed or generateAudio are passed on the Gemini Developer API.
+  if (providerId === 'veo-vertex') {
+    config.seed = input.seed;
+    config.generateAudio = generateAudio;
+  }
+  return config;
+}
+
+function wrapVertexAuthError(providerId: 'veo-gemini' | 'veo-vertex', err: unknown): Error {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (
+    providerId === 'veo-vertex' &&
+    /Could not load the default credentials|Unable to detect a Project Id|default credentials/i.test(msg)
+  ) {
+    return new Error(
+      `Vertex AI authentication failed (${msg}). Run \`gcloud auth application-default login\` (or set GOOGLE_APPLICATION_CREDENTIALS to a service account key JSON) and try again.`,
+    );
+  }
+  return err instanceof Error ? err : new Error(msg);
+}
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -44,7 +138,7 @@ export class VeoProvider implements VideoProvider {
     this.settings = settings;
   }
 
-  private createClient(): GoogleGenAI {
+  private createClient(model = ''): GoogleGenAI {
     if (this.id === 'veo-gemini') {
       if (!this.settings.geminiApiKey) {
         throw new Error(
@@ -62,7 +156,7 @@ export class VeoProvider implements VideoProvider {
     return new GoogleGenAI({
       vertexai: true,
       project: this.settings.vertexProject,
-      location: this.settings.vertexLocation || 'us-central1',
+      location: resolveVertexLocationForModel(model, this.settings.vertexLocation),
     });
   }
 
@@ -79,20 +173,40 @@ export class VeoProvider implements VideoProvider {
   }
 
   async generateKeyframe(input: GenerateKeyframeInput): Promise<GenerateKeyframeResult> {
-    const ai = this.createClient();
-    input.onProgress?.(0.15, `Requesting keyframe from ${this.settings.imageModel}…`);
+    const model = this.settings.imageModel || 'gemini-3.1-flash-image';
+    const ai = this.createClient(model);
+    input.onProgress?.(0.15, `Requesting keyframe from ${model}…`);
 
-    const response = await ai.models.generateImages({
-      model: this.settings.imageModel || 'imagen-3.0-generate-002',
-      prompt: input.prompt,
-      config: {
-        numberOfImages: 1,
-        aspectRatio: input.aspectRatio,
-        negativePrompt: input.negativePrompt || undefined,
-      },
-    });
+    let imageBytes: string | undefined;
+    try {
+      if (model.startsWith('gemini-')) {
+        const promptText = input.negativePrompt?.trim()
+          ? `${input.prompt}\n\nAvoid: ${input.negativePrompt.trim()}.`
+          : input.prompt;
+        const response = await ai.models.generateContent({
+          model,
+          contents: promptText,
+          config: {
+            responseModalities: ['TEXT', 'IMAGE'],
+            imageConfig: { aspectRatio: input.aspectRatio },
+            abortSignal: input.signal,
+          },
+        });
+        const parts = response.candidates?.[0]?.content?.parts ?? [];
+        const imgPart = parts.find((p) => p.inlineData?.data);
+        imageBytes = imgPart?.inlineData?.data;
+      } else {
+        const response = await ai.models.generateImages({
+          model,
+          prompt: input.prompt,
+          config: buildGenerateImagesConfig(this.id, input),
+        });
+        imageBytes = response.generatedImages?.[0]?.image?.imageBytes;
+      }
+    } catch (err) {
+      throw wrapVertexAuthError(this.id, err);
+    }
 
-    const imageBytes = response.generatedImages?.[0]?.image?.imageBytes;
     if (!imageBytes) {
       throw new Error('Image model returned no image bytes.');
     }
@@ -104,8 +218,8 @@ export class VeoProvider implements VideoProvider {
   }
 
   async generateClip(input: GenerateClipInput): Promise<GenerateClipResult> {
-    const ai = this.createClient();
     const model = this.resolveModel(input.tier);
+    const ai = this.createClient(model);
 
     // Clamp unsupported 4K on Lite tier to 1080p.
     const resolution = input.tier === 'lite' && input.resolution === '4k' ? '1080p' : input.resolution;
@@ -116,51 +230,44 @@ export class VeoProvider implements VideoProvider {
           ? false
           : input.generateAudio;
 
-    const config: GenerateVideosConfig = {
-      numberOfVideos: 1,
-      aspectRatio: input.aspectRatio,
-      resolution,
-      durationSeconds: input.durationSec,
-      negativePrompt: input.negativePrompt || undefined,
-      seed: input.seed,
-      abortSignal: input.signal,
-    };
-
-    if (this.id === 'veo-vertex') {
-      config.generateAudio = generateAudio;
-    }
+    const config = buildGenerateVideosConfig(this.id, input, resolution, generateAudio);
 
     // Per @google/genai docs: referenceImages cannot be combined with image / lastFrame.
     const validRefs = input.referenceImages.filter((r) => fs.existsSync(r.filePath)).slice(0, 3);
     let firstFrameImage: { imageBytes: string; mimeType: string } | undefined;
 
     if (validRefs.length > 0) {
-      const refs: VideoGenerationReferenceImage[] = validRefs.map((ref) => ({
-        image: {
-          imageBytes: fs.readFileSync(ref.filePath).toString('base64'),
-          mimeType: ref.mimeType || 'image/png',
-        },
-        referenceType:
-          ref.type === 'style'
-            ? VideoGenerationReferenceType.STYLE
-            : VideoGenerationReferenceType.ASSET,
-      }));
-      config.referenceImages = refs;
+      config.referenceImages = validRefs.map((ref): VideoGenerationReferenceImage => {
+        const buf = fs.readFileSync(ref.filePath);
+        return {
+          image: {
+            imageBytes: buf.toString('base64'),
+            mimeType: detectImageMimeType(buf, ref.mimeType || 'image/png'),
+          },
+          referenceType: resolveReferenceType(ref.type, model),
+        };
+      });
     } else if (input.firstFramePath && fs.existsSync(input.firstFramePath)) {
+      const buf = fs.readFileSync(input.firstFramePath);
       firstFrameImage = {
-        imageBytes: fs.readFileSync(input.firstFramePath).toString('base64'),
-        mimeType: input.firstFrameMimeType || 'image/png',
+        imageBytes: buf.toString('base64'),
+        mimeType: detectImageMimeType(buf, input.firstFrameMimeType || 'image/png'),
       };
     }
 
     input.onProgress?.(0.1, `Submitting to ${model} (${input.durationSec}s ${resolution})…`);
 
-    let operation = await ai.models.generateVideos({
-      model,
-      prompt: input.prompt,
-      ...(firstFrameImage ? { image: firstFrameImage } : {}),
-      config,
-    });
+    let operation;
+    try {
+      operation = await ai.models.generateVideos({
+        model,
+        prompt: input.prompt,
+        ...(firstFrameImage ? { image: firstFrameImage } : {}),
+        config,
+      });
+    } catch (err) {
+      throw wrapVertexAuthError(this.id, err);
+    }
 
     const operationId = operation.name;
     let pollCount = 0;
@@ -170,7 +277,11 @@ export class VeoProvider implements VideoProvider {
       const pct = Math.min(0.88, 0.15 + pollCount * 0.08);
       input.onProgress?.(pct, `Generating video on ${model} (poll #${pollCount})…`);
       await sleep(10_000, input.signal);
-      operation = await ai.operations.getVideosOperation({ operation });
+      try {
+        operation = await ai.operations.getVideosOperation({ operation });
+      } catch (err) {
+        throw wrapVertexAuthError(this.id, err);
+      }
     }
 
     if (operation.error) {

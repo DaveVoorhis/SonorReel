@@ -19,6 +19,7 @@ import {
   type TransitionType,
 } from '@sonorreel/shared';
 import { resolveMediaFile } from '../storage/projectStore.js';
+import { resolveVertexLocationForModel } from '../providers/veoProvider.js';
 import { runFfmpeg } from '../utils/ffmpeg.js';
 import { enhanceScenePrompt } from './aiAssistService.js';
 import {
@@ -54,7 +55,7 @@ const PACING_BOUNDS: Record<ScenePacing, { minSec: number; maxSec: number; label
 };
 
 const NOISE_LINE_REGEX =
-  /^(\[?(blank_audio|music|instrumental|applause|laughter|silence|singing|inaudible|no vocals|sound)\]?|\(.*(music|instrumental|applause|silence|singing|inaudible).*\)|[♪♫♬\s.,!?-]+)$/i;
+  /^(\[?(blank_audio|music|instrumental|applause|laughter|silence|singing|inaudible|no vocals|sound)]?|\(.*(music|instrumental|applause|silence|singing|inaudible).*\)|[♪♫♬\s.,!?-]+)$/i;
 
 function roundSec(val: number): number {
   return Math.round(val * 100) / 100;
@@ -290,7 +291,14 @@ export function normalizeGeminiTranscription(
   return { lines, scenes: normalizedScenes, warnings };
 }
 
-function createGeminiClient(settings: ProviderSettings): GoogleGenAI {
+function createGeminiClient(settings: ProviderSettings, modelName = ''): GoogleGenAI {
+  if (settings.activeProvider === 'veo-vertex' && settings.vertexProject) {
+    return new GoogleGenAI({
+      vertexai: true,
+      project: settings.vertexProject,
+      location: resolveVertexLocationForModel(modelName, settings.vertexLocation),
+    });
+  }
   if (settings.geminiApiKey) {
     return new GoogleGenAI({ apiKey: settings.geminiApiKey });
   }
@@ -298,7 +306,7 @@ function createGeminiClient(settings: ProviderSettings): GoogleGenAI {
     return new GoogleGenAI({
       vertexai: true,
       project: settings.vertexProject,
-      location: settings.vertexLocation || 'us-central1',
+      location: resolveVertexLocationForModel(modelName, settings.vertexLocation),
     });
   }
   throw new Error(
@@ -365,7 +373,8 @@ async function batchEnhanceScenesWithGemini(
 ): Promise<Scene[] | null> {
   if (!settings.geminiApiKey && !settings.vertexProject) return null;
   try {
-    const ai = createGeminiClient(settings);
+    const modelName = settings.geminiTextModel || 'gemini-3.5-flash';
+    const ai = createGeminiClient(settings, modelName);
     const assetList = project.assets
       .map((a) => `${a.name} (${a.type}: ${a.description || 'no description'})`)
       .join('; ');
@@ -391,7 +400,7 @@ async function batchEnhanceScenesWithGemini(
     ].join('\n');
 
     const res = await ai.models.generateContent({
-      model: settings.geminiTextModel || 'gemini-2.5-flash',
+      model: modelName,
       contents: prompt,
       config: { responseMimeType: 'application/json' },
     });
@@ -588,8 +597,8 @@ async function transcribeWithGeminiAudio(opts: {
 }): Promise<TranscriptionResult> {
   const { project, audioPath, durationSec, request, settings, onProgress, signal } = opts;
 
-  const ai = createGeminiClient(settings);
-  const modelName = settings.geminiTextModel || 'gemini-2.5-flash';
+  const modelName = settings.geminiTextModel || 'gemini-3.5-flash';
+  const ai = createGeminiClient(settings, modelName);
   const tmpMp3 = path.join(os.tmpdir(), `sonorreel-gemini-${nanoid(8)}.mp3`);
 
   try {

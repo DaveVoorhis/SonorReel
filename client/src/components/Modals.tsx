@@ -275,7 +275,7 @@ export const ImportLyricsModal: React.FC<ImportLyricsModalProps> = ({
 
           <button
             type="button"
-            onClick={() => setText(mode === 'lrc' ? SAMPLE_LRC : SAMPLE_LRC.replace(/\[\d+:\d+\.\d+\]\s*/g, '').replace(/\n/g, '\n\n'))}
+            onClick={() => setText(mode === 'lrc' ? SAMPLE_LRC : SAMPLE_LRC.replace(/\[\d+:\d+\.\d+]\s*/g, '').replace(/\n/g, '\n\n'))}
             className="text-xs text-amber-300 hover:underline"
           >
             Insert example
@@ -675,7 +675,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="rounded-lg border border-[#2a3040] bg-[#141720] px-2.5 py-1.5 text-xs text-slate-100 outline-none"
               >
                 <option value="local-whisper">Local Whisper (whisper-cli · Offline · $0)</option>
-                <option value="gemini-audio">Gemini Audio (2.5 Flash · &lt;$0.01/song)</option>
+                <option value="gemini-audio">Gemini Audio (3.5 Flash · &lt;$0.01/song)</option>
               </select>
             </label>
             <WhisperModelsPanel

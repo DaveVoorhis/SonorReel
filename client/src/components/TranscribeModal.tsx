@@ -228,7 +228,7 @@ export const TranscribeModal: React.FC<TranscribeModalProps> = ({
                   <div className="flex items-center justify-between">
                     <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
                       <Sparkles className="h-4 w-4 text-amber-400" />
-                      Gemini Audio (2.5 Flash)
+                      Gemini Audio (3.5 Flash)
                     </span>
                     <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
                       &lt;$0.01 / song

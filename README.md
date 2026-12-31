@@ -9,10 +9,10 @@ SonorReel is a local web studio for turning audio tracks into storyboarded, AI-g
   - **Local Whisper (`whisper-cli`)** with an in-app GGML model manager (`tiny`, `base`, `small`, `large-v3-turbo-q5_0` [recommended], `medium`, `large-v3-turbo`) downloaded into `data/models/`.
   - **Gemini Audio** using your configured Gemini API key.
 - **Style Bible & Cast/Reference Assets**: Define a project-wide visual style, color palette, cinematography, negative prompt, aspect ratio (`16:9` or `9:16`), resolution (`720p`, `1080p`, or `4k`), and default Veo tier (`lite`, `fast`, or `standard`). Upload reference images (`PNG`, `JPG`, `WEBP`) tagged as `character`, `location`, or `style` and attach up to 3 references per scene.
-- **Shot Planning & Prompt Assist**: Automatically split scenes into Veo-compatible `4s`, `6s`, or `8s` shots (locked to `8s` for `1080p`/`4k` or shots with reference images). Keep multiple keyframe and clip takes per shot, chain last-frame continuity between shots, and enhance scene prompts with Gemini (`gemini-2.5-flash`) with a deterministic offline fallback in Mock Studio mode.
+- **Shot Planning & Prompt Assist**: Automatically split scenes into Veo-compatible `4s`, `6s`, or `8s` shots (locked to `8s` for `1080p`/`4k` or shots with reference images). Keep multiple keyframe and clip takes per shot, chain last-frame continuity between shots, and enhance scene prompts with Gemini (`gemini-3.5-flash`) with a deterministic offline fallback in Mock Studio mode.
 - **Video Generation Providers**:
   - `mock` (**Mock Studio**, default, `$0`): Renders local FFmpeg animated storyboard clips and SVG/PNG storyboard cards for zero-cost end-to-end testing.
-  - `veo-gemini` (**Veo 3.1 · Gemini API**): Uses `GEMINI_API_KEY` for Veo 3.1 video clips and Imagen 3 keyframes (audio billing is always included by the Gemini API).
+  - `veo-gemini` (**Veo 3.1 · Gemini API**): Uses `GEMINI_API_KEY` for Veo 3.1 video clips and `gemini-3.1-flash-image` keyframes (audio billing is always included by the Gemini API).
   - `veo-vertex` (**Veo 3.1 · Vertex AI**): Uses a Google Cloud project and location via Application Default Credentials (ADC), with optional video-only billing (`preferVideoOnlyOnVertex`) to reduce cost when pairing with your own master audio track.
 - **Live Cost Estimation & Multi-Currency Display**: Estimate per-shot, per-scene, and whole-project USD costs across tiers and resolutions, with optional live exchange rate conversion (cached in `data/fx-cache.json`) or a custom FX rate.
 - **FFmpeg Assembly & Export**: Assemble active shot takes with transitions (`cut`, `crossfade`, `fade-black`, `wipe-left`, `dissolve`), optional burned-in lyric overlays, and the master audio track into `720p` or `1080p` (`24` or `30` fps) MP4 renders. Progress streams live over Server-Sent Events (SSE) with active job cancellation.
@@ -77,14 +77,14 @@ Defaults can be set via `.env` or process environment variables. Settings saved 
 | `PORT` | `3001` | Local HTTP port for the Express server (binds to `127.0.0.1`) |
 | `SONORREEL_DATA_DIR` | `./data` | Root directory for projects, media, settings, caches, and Whisper models |
 | `DEFAULT_PROVIDER` | `mock` | Default provider (`mock`, `veo-gemini`, or `veo-vertex`) |
-| `GEMINI_API_KEY` | *(empty)* | Gemini API key for Veo 3.1, Imagen 3, Gemini Audio transcription, and prompt enhancement |
+| `GEMINI_API_KEY` | *(empty)* | Gemini API key for Veo 3.1, Gemini image keyframes, Gemini Audio transcription, and prompt enhancement |
 | `GOOGLE_CLOUD_PROJECT` | *(empty)* | Google Cloud project ID for Vertex AI (`veo-vertex`) |
 | `GOOGLE_CLOUD_LOCATION` | `us-central1` | Vertex AI region |
 | `VEO_LITE_MODEL` | `veo-3.1-lite-generate-001` | Model ID for the `lite` Veo tier (`4k` is clamped to `1080p`) |
 | `VEO_FAST_MODEL` | `veo-3.1-fast-generate-001` | Model ID for the `fast` Veo tier |
 | `VEO_STANDARD_MODEL` | `veo-3.1-generate-001` | Model ID for the `standard` Veo tier |
-| `IMAGEN_MODEL` | `imagen-3.0-generate-002` | Image model ID for keyframe generation |
-| `GEMINI_TEXT_MODEL` | `gemini-2.5-flash` | Gemini model ID for scene prompt enhancement |
+| `IMAGEN_MODEL` | `gemini-3.1-flash-image` | Image model ID for keyframe generation (routed to `global` for Gemini 3.x on Vertex AI) |
+| `GEMINI_TEXT_MODEL` | `gemini-3.5-flash` | Gemini model ID for scene prompt enhancement and audio transcription (routed to `global` on Vertex AI) |
 
 ## Typical Workflow
 
