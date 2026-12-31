@@ -18,6 +18,9 @@ interface PreviewMonitorProps {
   shot: Shot | null;
   jobs: Job[];
   audioRef: React.RefObject<HTMLAudioElement | null>;
+  previewMode: 'clip' | 'keyframe';
+  cooldownRemainingSec?: number;
+  onPreviewModeChange: (mode: 'clip' | 'keyframe') => void;
   onGenerateAllKeyframes: () => void;
   onGenerateAllClips: () => void;
   onGoToExport: () => void;
@@ -30,6 +33,9 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
   shot,
   jobs,
   audioRef,
+  previewMode,
+  cooldownRemainingSec = 0,
+  onPreviewModeChange,
   onGenerateAllKeyframes,
   onGenerateAllClips,
   onGoToExport,
@@ -39,20 +45,43 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
   const [previewingSynced, setPreviewingSynced] = useState(false);
 
   const activeClip = shot?.clipTakes.find((t) => t.id === shot.activeClipTakeId);
+  const activeClipIndex = activeClip && shot ? shot.clipTakes.findIndex((t) => t.id === activeClip.id) : -1;
   const activeKf = shot?.keyframeTakes.find((t) => t.id === shot.activeKeyframeTakeId);
+  const activeKfIndex = activeKf && shot ? shot.keyframeTakes.findIndex((t) => t.id === activeKf.id) : -1;
+  const effectiveMode: 'clip' | 'keyframe' | 'empty' =
+    previewMode === 'keyframe' && activeKf
+      ? 'keyframe'
+      : previewMode === 'clip' && activeClip
+        ? 'clip'
+        : activeClip
+          ? 'clip'
+          : activeKf
+            ? 'keyframe'
+            : 'empty';
 
   const stats = useMemo(() => {
     let totalShots = 0;
     let readyKfs = 0;
     let readyClips = 0;
+    let missingClips = 0;
+    let markedReplaceClips = 0;
     for (const s of project.scenes) {
       for (const sh of s.shots) {
         totalShots += 1;
         if (sh.activeKeyframeTakeId && sh.keyframeTakes.some((t) => t.id === sh.activeKeyframeTakeId)) readyKfs += 1;
-        if (sh.activeClipTakeId && sh.clipTakes.some((t) => t.id === sh.activeClipTakeId)) readyClips += 1;
+        const hasActiveClip = Boolean(
+          sh.activeClipTakeId && sh.clipTakes.some((t) => t.id === sh.activeClipTakeId),
+        );
+        if (hasActiveClip) {
+          readyClips += 1;
+          if (sh.replaceClip) markedReplaceClips += 1;
+        } else {
+          missingClips += 1;
+        }
       }
     }
-    return { totalShots, readyKfs, readyClips };
+    const clipsToGenerate = missingClips + markedReplaceClips;
+    return { totalShots, readyKfs, readyClips, missingClips, markedReplaceClips, clipsToGenerate };
   }, [project.scenes]);
 
   const activeJobs = jobs.filter((j) => j.status === 'queued' || j.status === 'running');
@@ -100,9 +129,39 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
         )}
       </div>
 
+      {/* Clip / Keyframe mode toggle when both exist */}
+      {activeClip && activeKf && (
+        <div className="inline-flex w-full rounded-lg border border-[#2a3040] bg-[#0b0d12] p-0.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => onPreviewModeChange('clip')}
+            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition ${
+              effectiveMode === 'clip'
+                ? 'bg-emerald-600/80 text-white'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Film className="h-3.5 w-3.5" />
+            Clip (Take {activeClipIndex + 1})
+          </button>
+          <button
+            type="button"
+            onClick={() => onPreviewModeChange('keyframe')}
+            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition ${
+              effectiveMode === 'keyframe'
+                ? 'bg-amber-500/85 text-slate-950'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <ImageIcon className="h-3.5 w-3.5" />
+            Keyframe (KF {activeKfIndex + 1})
+          </button>
+        </div>
+      )}
+
       {/* Monitor screen */}
       <div className="relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-xl border border-[#2a3040] bg-[#0b0d12]">
-        {activeClip ? (
+        {effectiveMode === 'clip' && activeClip ? (
           <video
             key={activeClip.id}
             ref={videoRef}
@@ -111,7 +170,7 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
             playsInline
             className="h-full w-full object-contain"
           />
-        ) : activeKf ? (
+        ) : effectiveMode === 'keyframe' && activeKf ? (
           <img
             key={activeKf.id}
             src={mediaUrl(project.id, 'keyframes', activeKf.filename)}
@@ -129,7 +188,7 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
         )}
       </div>
 
-      {activeClip && project.audio && (
+      {effectiveMode === 'clip' && activeClip && project.audio && (
         <button
           type="button"
           onClick={handleSyncedPreview}
@@ -147,6 +206,9 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
           <span className="font-semibold text-slate-200">Batch Pipeline</span>
           <span className="font-mono-time text-[11px] text-slate-400">
             {stats.readyClips}/{stats.totalShots} clips
+            {stats.markedReplaceClips > 0 && (
+              <span className="text-amber-300"> · {stats.markedReplaceClips} to replace</span>
+            )}
           </span>
         </div>
 
@@ -159,11 +221,24 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
           />
         </div>
 
+        {cooldownRemainingSec > 0 && (
+          <div
+            role="status"
+            className="mb-2.5 flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200"
+          >
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span>Quota cooldown ({cooldownRemainingSec}s)…</span>
+          </div>
+        )}
+
         <div className="flex flex-col gap-2">
           <button
             type="button"
             onClick={onGenerateAllKeyframes}
-            disabled={stats.totalShots === 0}
+            disabled={stats.totalShots === 0 || cooldownRemainingSec > 0}
+            title={
+              cooldownRemainingSec > 0 ? `Quota cooldown (${cooldownRemainingSec}s)` : undefined
+            }
             className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#2a3040] bg-[#141720] text-xs font-medium text-slate-200 transition hover:border-amber-500/60 hover:text-amber-200 disabled:opacity-40"
           >
             <ImageIcon className="h-3.5 w-3.5" />
@@ -173,11 +248,20 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
           <button
             type="button"
             onClick={onGenerateAllClips}
-            disabled={stats.totalShots === 0}
+            disabled={stats.totalShots === 0 || stats.clipsToGenerate === 0 || cooldownRemainingSec > 0}
+            title={
+              cooldownRemainingSec > 0 ? `Quota cooldown (${cooldownRemainingSec}s)` : undefined
+            }
             className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:opacity-40"
           >
             <Film className="h-3.5 w-3.5" />
-            Generate All Missing Clips
+            {stats.markedReplaceClips > 0 && stats.missingClips > 0
+              ? `Generate Missing & Marked Clips (${stats.clipsToGenerate})`
+              : stats.markedReplaceClips > 0
+                ? `Regenerate Marked Clips (${stats.markedReplaceClips})`
+                : stats.missingClips > 0
+                  ? `Generate All Missing Clips (${stats.missingClips})`
+                  : 'All Clips Ready'}
           </button>
 
           <button

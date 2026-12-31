@@ -30,6 +30,7 @@ interface StyleCastViewProps {
   project: Project;
   sharedAssets: AssetRef[];
   currencyConfig: CurrencyDisplayConfig;
+  cooldownRemainingSec?: number;
   onSaveStyleBible: (patch: Partial<StyleBible>) => Promise<void>;
   onAddAsset: (opts: {
     scope: AssetScope;
@@ -60,6 +61,7 @@ interface AssetCardProps {
   isShared: boolean;
   generating: boolean;
   busy: boolean;
+  cooldownRemainingSec?: number;
   onUpdate: (
     asset: AssetRef,
     patch: {
@@ -82,6 +84,7 @@ const AssetCard: React.FC<AssetCardProps> = ({
   isShared,
   generating,
   busy,
+  cooldownRemainingSec = 0,
   onUpdate,
   onGenerateImage,
   onShare,
@@ -274,7 +277,10 @@ const AssetCard: React.FC<AssetCardProps> = ({
 
           <button
             type="button"
-            disabled={busy || generating}
+            disabled={busy || generating || cooldownRemainingSec > 0}
+            title={
+              cooldownRemainingSec > 0 ? `Quota cooldown (${cooldownRemainingSec}s)` : undefined
+            }
             onClick={() => void onGenerateImage(asset)}
             className="inline-flex h-6 items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2 text-[10px] font-medium text-indigo-200 transition hover:bg-indigo-500/25 disabled:opacity-45"
           >
@@ -283,7 +289,13 @@ const AssetCard: React.FC<AssetCardProps> = ({
             ) : (
               <Sparkles className="h-3 w-3" />
             )}
-            {generating ? 'Generating…' : asset.filename ? 'Regen Image' : 'Gen Image'}
+            {generating
+              ? 'Generating…'
+              : cooldownRemainingSec > 0
+                ? `Wait ${cooldownRemainingSec}s`
+                : asset.filename
+                  ? 'Regen Image'
+                  : 'Gen Image'}
           </button>
 
           {!isShared && onShare && (
@@ -357,6 +369,7 @@ export const StyleCastView: React.FC<StyleCastViewProps> = ({
   project,
   sharedAssets,
   currencyConfig,
+  cooldownRemainingSec = 0,
   onSaveStyleBible,
   onAddAsset,
   onUpdateAsset,
@@ -670,6 +683,7 @@ export const StyleCastView: React.FC<StyleCastViewProps> = ({
                   isShared={false}
                   generating={generatingAssetId === asset.id}
                   busy={busyAssetId === asset.id}
+                  cooldownRemainingSec={cooldownRemainingSec}
                   onUpdate={(a, patch) => wrapAssetAction(a.id, () => onUpdateAsset(a, patch))}
                   onGenerateImage={handleGenerateImage}
                   onShare={(id) => wrapAssetAction(id, () => onShareAsset(id))}
@@ -700,6 +714,7 @@ export const StyleCastView: React.FC<StyleCastViewProps> = ({
                   isShared
                   generating={generatingAssetId === asset.id}
                   busy={busyAssetId === asset.id}
+                  cooldownRemainingSec={cooldownRemainingSec}
                   onUpdate={(a, patch) => wrapAssetAction(a.id, () => onUpdateAsset(a, patch))}
                   onGenerateImage={handleGenerateImage}
                   onCopyToProject={(id) => wrapAssetAction(id, () => onCopySharedAsset(id))}

@@ -287,6 +287,10 @@ export function createApp(): express.Express {
     });
   });
 
+  app.get('/api/ratelimit', (_req, res) => {
+    res.json(jobManager.getRateLimitState());
+  });
+
   // Settings (never returns raw API key)
   app.get('/api/settings', (_req, res) => {
     res.json(getPublicSettings());
@@ -635,6 +639,7 @@ export function createApp(): express.Express {
         mood: `${existing.type} reference`,
         cameraMove: 'static',
         durationSec: 4,
+        onRateLimit: (untilMs, reason) => jobManager.recordRateLimitCooldown(untilMs, reason),
       });
 
       const hadImage = Boolean(existing.filename);
@@ -837,6 +842,7 @@ export function createApp(): express.Express {
         mood: `${target.type} reference`,
         cameraMove: 'static',
         durationSec: 4,
+        onRateLimit: (untilMs, reason) => jobManager.recordRateLimitCooldown(untilMs, reason),
       });
 
       const fresh = getProject(project.id);
@@ -1119,6 +1125,9 @@ export function createApp(): express.Express {
       if (req.body?.lipSyncMode === 'none' || req.body?.lipSyncMode === 'vocal-pass') {
         shot.lipSyncMode = req.body.lipSyncMode;
       }
+      if (typeof req.body?.replaceClip === 'boolean') {
+        shot.replaceClip = req.body.replaceClip;
+      }
       if (
         typeof req.body?.activeKeyframeTakeId === 'string' &&
         shot.keyframeTakes.some((t) => t.id === req.body.activeKeyframeTakeId)
@@ -1135,6 +1144,69 @@ export function createApp(): express.Express {
     }
 
     if (!found) return res.status(404).json({ error: 'Shot not found' });
+    const saved = saveProject(project);
+    jobManager.notifyProjectUpdated(saved);
+    res.json(saved);
+  });
+
+  app.delete('/api/projects/:id/shots/:shotId/takes/:takeId', (req, res) => {
+    const project = getProject(String(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+
+    const shotId = String(req.params.shotId);
+    const takeId = String(req.params.takeId);
+
+    let foundShot = false;
+    let deletedKind: 'keyframe' | 'clip' | null = null;
+    let deletedFilename: string | null = null;
+
+    for (const scene of project.scenes) {
+      const shot = scene.shots.find((s) => s.id === shotId);
+      if (!shot) continue;
+      foundShot = true;
+
+      const kfTarget = shot.keyframeTakes.find((t) => t.id === takeId);
+      if (kfTarget) {
+        deletedKind = 'keyframe';
+        deletedFilename = kfTarget.filename;
+        shot.keyframeTakes = shot.keyframeTakes.filter((t) => t.id !== takeId);
+        if (shot.activeKeyframeTakeId === takeId) {
+          shot.activeKeyframeTakeId = shot.keyframeTakes[shot.keyframeTakes.length - 1]?.id;
+        }
+        break;
+      }
+
+      const clipTarget = shot.clipTakes.find((t) => t.id === takeId);
+      if (clipTarget) {
+        deletedKind = 'clip';
+        deletedFilename = clipTarget.filename;
+        shot.clipTakes = shot.clipTakes.filter((t) => t.id !== takeId);
+        if (shot.activeClipTakeId === takeId) {
+          shot.activeClipTakeId = shot.clipTakes[shot.clipTakes.length - 1]?.id;
+        }
+        if (shot.clipTakes.length === 0) {
+          shot.stale = false;
+          shot.replaceClip = false;
+        }
+        break;
+      }
+      break;
+    }
+
+    if (!foundShot) return res.status(404).json({ error: 'Shot not found' });
+    if (!deletedKind || !deletedFilename) return res.status(404).json({ error: 'Take not found' });
+
+    try {
+      const filePath = resolveMediaFile(
+        project.id,
+        deletedKind === 'keyframe' ? 'keyframes' : 'clips',
+        deletedFilename,
+      );
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch {
+      // ignore missing/unlink error
+    }
+
     const saved = saveProject(project);
     jobManager.notifyProjectUpdated(saved);
     res.json(saved);
@@ -1214,9 +1286,11 @@ export function createApp(): express.Express {
     };
 
     send('connected', { projectId, ts: Date.now() });
+    send('ratelimit', jobManager.getRateLimitState());
 
     const unsubscribe = jobManager.subscribe(projectId, (evt) => {
       if (evt.event === 'job') send('job', evt.job);
+      else if (evt.event === 'ratelimit') send('ratelimit', evt.state);
       else send('project', evt);
     });
 

@@ -9,8 +9,10 @@ import {
   Image as ImageIcon,
   Loader2,
   Maximize2,
+  RefreshCw,
   Sparkles,
   Wand2,
+  X,
 } from 'lucide-react';
 import {
   composeShotPrompt,
@@ -60,6 +62,8 @@ interface SceneEditorProps {
   provider: ProviderId;
   currencyConfig: CurrencyDisplayConfig;
   jobs: Job[];
+  cooldownRemainingSec?: number;
+  cooldownReason?: string;
   flushDraftRef?: React.RefObject<(() => Promise<void>) | null>;
   onSelectShot: (shotId: string) => void;
   onUpdateScene: (scene: Scene) => void | Promise<void>;
@@ -67,7 +71,8 @@ interface SceneEditorProps {
   onGenerateKeyframe: (shotId: string) => void;
   onGenerateClip: (shotId: string) => void;
   onSelectTake: (shotId: string, kind: 'keyframe' | 'clip', takeId: string) => void;
-  onUpdateShot: (shotId: string, patch: { promptOverride?: string; continuityMode?: 'independent' | 'last-frame' }) => void | Promise<void>;
+  onDeleteTake: (shotId: string, kind: 'keyframe' | 'clip', takeId: string) => void;
+  onUpdateShot: (shotId: string, patch: { promptOverride?: string; continuityMode?: 'independent' | 'last-frame'; replaceClip?: boolean }) => void | Promise<void>;
 }
 
 export const SceneEditor: React.FC<SceneEditorProps> = ({
@@ -79,6 +84,8 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
   provider,
   currencyConfig,
   jobs,
+  cooldownRemainingSec = 0,
+  cooldownReason,
   flushDraftRef,
   onSelectShot,
   onUpdateScene,
@@ -86,6 +93,7 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
   onGenerateKeyframe,
   onGenerateClip,
   onSelectTake,
+  onDeleteTake,
   onUpdateShot,
 }) => {
   const [draft, setDraft] = useState<Scene>(scene);
@@ -518,6 +526,20 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
           </span>
         </div>
 
+        {cooldownRemainingSec > 0 && (
+          <div
+            role="status"
+            className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span>
+              {cooldownReason || 'Vertex AI quota busy (429)'} — pausing new requests for{' '}
+              <span className="font-mono-time font-semibold">{cooldownRemainingSec}s</span>{' '}
+              (active jobs retry automatically).
+            </span>
+          </div>
+        )}
+
         <div className="flex flex-col gap-2.5">
           {scene.shots.map((shot: Shot) => {
             const isSelected = shot.id === selectedShotId;
@@ -579,6 +601,14 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
                         <AlertTriangle className="h-3 w-3" /> Resized
                       </span>
                     )}
+                    {hasClip && shot.replaceClip && (
+                      <span
+                        title="Marked to replace on the next batch run (existing takes are kept)"
+                        className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-medium text-amber-300 ring-1 ring-amber-500/40"
+                      >
+                        <RefreshCw className="h-2.5 w-2.5" /> Replace
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -594,7 +624,12 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
                         e.stopPropagation();
                         onGenerateKeyframe(shot.id);
                       }}
-                      disabled={Boolean(job)}
+                      disabled={Boolean(job) || cooldownRemainingSec > 0}
+                      title={
+                        cooldownRemainingSec > 0
+                          ? `Quota cooldown (${cooldownRemainingSec}s)`
+                          : undefined
+                      }
                       className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#2a3040] bg-[#1c202c] px-2.5 text-[11px] font-medium text-slate-200 transition hover:border-amber-500/60 hover:text-amber-200 disabled:opacity-45"
                     >
                       <ImageIcon className="h-3.5 w-3.5" />
@@ -607,7 +642,12 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
                         e.stopPropagation();
                         onGenerateClip(shot.id);
                       }}
-                      disabled={Boolean(job)}
+                      disabled={Boolean(job) || cooldownRemainingSec > 0}
+                      title={
+                        cooldownRemainingSec > 0
+                          ? `Quota cooldown (${cooldownRemainingSec}s)`
+                          : undefined
+                      }
                       className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 text-[11px] font-medium text-white transition hover:bg-indigo-500 disabled:opacity-45"
                     >
                       {job ? (
@@ -643,21 +683,37 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
                       <div className="flex flex-wrap items-center gap-1">
                         <span className="mr-1 text-[10px] text-slate-500">Keyframes:</span>
                         {shot.keyframeTakes.map((t, idx) => (
-                          <button
+                          <div
                             key={t.id}
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSelectTake(shot.id, 'keyframe', t.id);
-                            }}
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                            className={`inline-flex items-center overflow-hidden rounded transition ${
                               t.id === shot.activeKeyframeTakeId
                                 ? 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/60'
                                 : 'bg-[#0b0d12] text-slate-400 hover:text-slate-200'
                             }`}
                           >
-                            KF {idx + 1}
-                          </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectTake(shot.id, 'keyframe', t.id);
+                              }}
+                              className="px-1.5 py-0.5 text-[10px] font-medium"
+                            >
+                              KF {idx + 1}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteTake(shot.id, 'keyframe', t.id);
+                              }}
+                              aria-label={`Delete KF ${idx + 1}`}
+                              title={`Delete KF ${idx + 1}`}
+                              className="pr-1 pl-0.5 py-0.5 text-slate-500 transition hover:text-rose-300"
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
                         ))}
                       </div>
                     )}
@@ -665,21 +721,37 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
                       <div className="flex flex-wrap items-center gap-1">
                         <span className="mr-1 text-[10px] text-slate-500">Clips:</span>
                         {shot.clipTakes.map((t, idx) => (
-                          <button
+                          <div
                             key={t.id}
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSelectTake(shot.id, 'clip', t.id);
-                            }}
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                            className={`inline-flex items-center overflow-hidden rounded transition ${
                               t.id === shot.activeClipTakeId
                                 ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/60'
                                 : 'bg-[#0b0d12] text-slate-400 hover:text-slate-200'
                             }`}
                           >
-                            Take {idx + 1}
-                          </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectTake(shot.id, 'clip', t.id);
+                              }}
+                              className="px-1.5 py-0.5 text-[10px] font-medium"
+                            >
+                              Take {idx + 1}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteTake(shot.id, 'clip', t.id);
+                              }}
+                              aria-label={`Delete Take ${idx + 1}`}
+                              title={`Delete Take ${idx + 1}`}
+                              className="pr-1 pl-0.5 py-0.5 text-slate-500 transition hover:text-rose-300"
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
                         ))}
                       </div>
                     )}
@@ -705,22 +777,41 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
                     )}
                     {isExpanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
                   </button>
-                  <label
-                    onClick={(e) => e.stopPropagation()}
-                    className="inline-flex cursor-pointer items-center gap-1.5 text-[10px] text-slate-400"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={shot.continuityMode === 'last-frame'}
-                      onChange={(e) =>
-                        onUpdateShot(shot.id, {
-                          continuityMode: e.target.checked ? 'last-frame' : 'independent',
-                        })
-                      }
-                      className="h-3 w-3 accent-amber-500"
-                    />
-                    Chain from prev shot
-                  </label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {hasClip && (
+                      <label
+                        onClick={(e) => e.stopPropagation()}
+                        title="Keep current clip take and regenerate a new take in the next batch run"
+                        className={`inline-flex cursor-pointer items-center gap-1.5 text-[10px] transition ${
+                          shot.replaceClip ? 'font-medium text-amber-300' : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(shot.replaceClip)}
+                          onChange={(e) => void onUpdateShot(shot.id, { replaceClip: e.target.checked })}
+                          className="h-3 w-3 accent-amber-500"
+                        />
+                        Mark to replace
+                      </label>
+                    )}
+                    <label
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex cursor-pointer items-center gap-1.5 text-[10px] text-slate-400"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={shot.continuityMode === 'last-frame'}
+                        onChange={(e) =>
+                          onUpdateShot(shot.id, {
+                            continuityMode: e.target.checked ? 'last-frame' : 'independent',
+                          })
+                        }
+                        className="h-3 w-3 accent-amber-500"
+                      />
+                      Chain from prev shot
+                    </label>
+                  </div>
                 </div>
 
                 {isExpanded && (

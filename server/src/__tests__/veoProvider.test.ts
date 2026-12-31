@@ -8,9 +8,13 @@ import {
   buildGeminiKeyframeContents,
   buildGenerateImagesConfig,
   buildGenerateVideosConfig,
+  computeBackoffDelayMs,
   detectImageMimeType,
+  extractRetryAfterMs,
+  isRateLimitError,
   resolveReferenceType,
   resolveVertexLocationForModel,
+  withRateLimitRetry,
 } from '../providers/veoProvider.js';
 import { createAssistClient } from '../services/aiAssistService.js';
 
@@ -170,5 +174,119 @@ describe('aiAssistService createAssistClient', () => {
     );
     expect(client).not.toBeNull();
     expect(client!.vertexai).toBe(false);
+  });
+});
+
+describe('veoProvider rate-limit retry helpers', () => {
+  it('isRateLimitError detects status 429, code 429, RESOURCE_EXHAUSTED, and ignores unrelated errors', () => {
+    expect(isRateLimitError({ status: 429 })).toBe(true);
+    expect(isRateLimitError({ code: 429 })).toBe(true);
+    expect(isRateLimitError({ error: { code: 429 } })).toBe(true);
+    expect(isRateLimitError({ error: { status: 'RESOURCE_EXHAUSTED' } })).toBe(true);
+    expect(isRateLimitError(new Error('HTTP 429: Resource exhausted. Please try again later.'))).toBe(true);
+    expect(isRateLimitError(new Error('Too Many Requests'))).toBe(true);
+    expect(isRateLimitError(new Error('rate limit exceeded'))).toBe(true);
+    expect(isRateLimitError(new Error('400 Bad Request: invalid argument'))).toBe(false);
+    expect(isRateLimitError({ status: 500, message: 'Internal error' })).toBe(false);
+  });
+
+  it('extractRetryAfterMs parses numeric seconds, HTTP dates, and clamps to [1s, 120s]', () => {
+    expect(extractRetryAfterMs({ headers: new Headers({ 'retry-after': '12' }) })).toBe(12_000);
+    expect(extractRetryAfterMs({ response: { headers: { 'Retry-After': '0.2' } } })).toBe(1_000);
+    expect(extractRetryAfterMs({ headers: { 'retry-after': '999' } })).toBe(120_000);
+
+    const futureDate = new Date(Date.now() + 15_000).toUTCString();
+    const parsedMs = extractRetryAfterMs({ headers: { 'retry-after': futureDate } });
+    expect(parsedMs).not.toBeNull();
+    expect(parsedMs!).toBeGreaterThanOrEqual(10_000);
+    expect(parsedMs!).toBeLessThanOrEqual(20_000);
+
+    expect(extractRetryAfterMs(new Error('no headers'))).toBeNull();
+  });
+
+  it('computeBackoffDelayMs scales exponentially with jitter and honors larger Retry-After', () => {
+    expect(computeBackoffDelayMs(1, null, 0)).toBe(5_000);
+    expect(computeBackoffDelayMs(2, null, 0)).toBe(10_000);
+    expect(computeBackoffDelayMs(3, null, 0)).toBe(20_000);
+    expect(computeBackoffDelayMs(4, null, 0)).toBe(40_000);
+    expect(computeBackoffDelayMs(5, null, 0)).toBe(45_000);
+    expect(computeBackoffDelayMs(1, null, 1)).toBe(6_250);
+    expect(computeBackoffDelayMs(1, 18_000, 0)).toBe(18_000);
+    expect(computeBackoffDelayMs(2, 2_000, 0)).toBe(10_000);
+    expect(computeBackoffDelayMs(1, 500_000, 0)).toBe(120_000);
+  });
+
+  it('withRateLimitRetry succeeds after two 429s, skips retry for non-429, honors AbortSignal, and throws on exhaustion', async () => {
+    const waits: Array<{ delayMs: number; attempt: number; maxRetries: number }> = [];
+    const ticks: number[] = [];
+    let calls = 0;
+
+    const okResult = await withRateLimitRetry({
+      maxRetries: 4,
+      randFn: () => 0,
+      sleepFn: async () => {},
+      onRetryWait: (delayMs, attempt, maxRetries) => {
+        waits.push({ delayMs, attempt, maxRetries });
+      },
+      onCountdownTick: (remSec) => ticks.push(remSec),
+      fn: async () => {
+        calls += 1;
+        if (calls <= 2) {
+          throw new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}');
+        }
+        return 'ok';
+      },
+    });
+    expect(okResult).toBe('ok');
+    expect(calls).toBe(3);
+    expect(waits).toEqual([
+      { delayMs: 5_000, attempt: 1, maxRetries: 4 },
+      { delayMs: 10_000, attempt: 2, maxRetries: 4 },
+    ]);
+    expect(ticks).toEqual([5, 10]);
+
+    // Does not retry non-429 errors
+    let non429Calls = 0;
+    await expect(
+      withRateLimitRetry({
+        sleepFn: async () => {},
+        fn: async () => {
+          non429Calls += 1;
+          throw new Error('Invalid prompt');
+        },
+      }),
+    ).rejects.toThrow('Invalid prompt');
+    expect(non429Calls).toBe(1);
+
+    // Respects AbortSignal
+    const controller = new AbortController();
+    let abortedCalls = 0;
+    await expect(
+      withRateLimitRetry({
+        signal: controller.signal,
+        sleepFn: async () => {
+          controller.abort();
+        },
+        fn: async () => {
+          abortedCalls += 1;
+          throw new Error('429 RESOURCE_EXHAUSTED');
+        },
+      }),
+    ).rejects.toThrow('Cancelled by user');
+    expect(abortedCalls).toBe(1);
+
+    // Exhausts retries with actionable error message
+    let exhaustCalls = 0;
+    await expect(
+      withRateLimitRetry({
+        maxRetries: 2,
+        sleepFn: async () => {},
+        fn: async () => {
+          exhaustCalls += 1;
+          throw new Error('429 RESOURCE_EXHAUSTED');
+        },
+      }),
+    ).rejects.toThrow(/429 RESOURCE_EXHAUSTED.*3 attempts/i);
+    expect(exhaustCalls).toBe(3);
   });
 });

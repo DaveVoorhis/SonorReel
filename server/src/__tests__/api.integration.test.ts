@@ -532,4 +532,167 @@ describe('SonorReel API end-to-end (Mock Studio)', () => {
     expect(afterB.scenes[0].assetIds).toEqual([]);
     expect(afterB.assets).toHaveLength(1);
   });
+
+  it('deletes keyframe and clip takes, updates active take fallback, removes files, and clears stale on empty clips', async () => {
+    const proj = (
+      await request(app).post('/api/projects').send({ name: 'Delete Take Test' }).expect(201)
+    ).body as Project;
+
+    const withScene = (
+      await request(app)
+        .put(`/api/projects/${proj.id}/scenes`)
+        .send({
+          scenes: [
+            {
+              id: 'sc-del-1',
+              title: 'Shot Test',
+              startSec: 0,
+              endSec: 6,
+              lyrics: '',
+              description: 'Testing take deletion',
+              mood: 'Warm',
+              cameraMove: 'static',
+              transitionIn: 'cut',
+              transitionDurationSec: 0,
+              tierOverride: null,
+              assetIds: [],
+              continuityFromPrevious: false,
+            },
+          ],
+        })
+        .expect(200)
+    ).body as Project;
+    const shotId = withScene.scenes[0].shots[0].id;
+
+    // Generate 2 keyframes and 1 clip
+    const kf1Job = (
+      await request(app).post(`/api/projects/${proj.id}/shots/${shotId}/generate-keyframe`).expect(202)
+    ).body as Job;
+    const [kf1Done] = await waitForJobs(proj.id, [kf1Job.id], 30_000);
+    expect(kf1Done.status, kf1Done.error).toBe('completed');
+
+    const kf2Job = (
+      await request(app).post(`/api/projects/${proj.id}/shots/${shotId}/generate-keyframe`).expect(202)
+    ).body as Job;
+    const [kf2Done] = await waitForJobs(proj.id, [kf2Job.id], 30_000);
+    expect(kf2Done.status, kf2Done.error).toBe('completed');
+
+    const clipJob = (
+      await request(app).post(`/api/projects/${proj.id}/shots/${shotId}/generate-clip`).expect(202)
+    ).body as Job;
+    const [clipDone] = await waitForJobs(proj.id, [clipJob.id], 60_000);
+    expect(clipDone.status, clipDone.error).toBe('completed');
+
+    const before = (await request(app).get(`/api/projects/${proj.id}`).expect(200)).body as Project;
+    const shot = before.scenes[0].shots[0];
+    expect(shot.keyframeTakes).toHaveLength(2);
+    expect(shot.clipTakes).toHaveLength(1);
+    const [kf1, kf2] = shot.keyframeTakes;
+    const [clip1] = shot.clipTakes;
+    expect(shot.activeKeyframeTakeId).toBe(kf2.id);
+
+    const kf2Path = resolveMediaFile(proj.id, 'keyframes', kf2.filename);
+    const clip1Path = resolveMediaFile(proj.id, 'clips', clip1.filename);
+    expect(fs.existsSync(kf2Path)).toBe(true);
+    expect(fs.existsSync(clip1Path)).toBe(true);
+
+    // Delete active keyframe (KF 2) -> active falls back to KF 1 and PNG is removed
+    const afterKfDel = (
+      await request(app)
+        .delete(`/api/projects/${proj.id}/shots/${shotId}/takes/${kf2.id}`)
+        .expect(200)
+    ).body as Project;
+    expect(afterKfDel.scenes[0].shots[0].keyframeTakes).toHaveLength(1);
+    expect(afterKfDel.scenes[0].shots[0].activeKeyframeTakeId).toBe(kf1.id);
+    expect(fs.existsSync(kf2Path)).toBe(false);
+
+    // Delete clip -> clipTakes empty, activeClipTakeId undefined, stale false, MP4 removed
+    const afterClipDel = (
+      await request(app)
+        .delete(`/api/projects/${proj.id}/shots/${shotId}/takes/${clip1.id}`)
+        .expect(200)
+    ).body as Project;
+    expect(afterClipDel.scenes[0].shots[0].clipTakes).toHaveLength(0);
+    expect(afterClipDel.scenes[0].shots[0].activeClipTakeId).toBeUndefined();
+    expect(afterClipDel.scenes[0].shots[0].stale).toBe(false);
+    expect(fs.existsSync(clip1Path)).toBe(false);
+  }, 90_000);
+
+  it('batches marked-to-replace clips non-destructively and clears replaceClip on completion', async () => {
+    const proj = (
+      await request(app).post('/api/projects').send({ name: 'Replace Clip Test' }).expect(201)
+    ).body as Project;
+
+    const withScene = (
+      await request(app)
+        .put(`/api/projects/${proj.id}/scenes`)
+        .send({
+          scenes: [
+            {
+              id: 'sc-rep-1',
+              title: 'Two-Shot Scene',
+              startSec: 0,
+              endSec: 12,
+              lyrics: '',
+              description: 'Testing replaceClip flag',
+              mood: 'Warm',
+              cameraMove: 'static',
+              transitionIn: 'cut',
+              transitionDurationSec: 0,
+              tierOverride: null,
+              assetIds: [],
+              continuityFromPrevious: false,
+            },
+          ],
+        })
+        .expect(200)
+    ).body as Project;
+    expect(withScene.scenes[0].shots).toHaveLength(2);
+    const [shot1, shot2] = withScene.scenes[0].shots;
+
+    const initialBatch = (
+      await request(app)
+        .post(`/api/projects/${proj.id}/generate-all`)
+        .send({ kind: 'clips', onlyMissing: true })
+        .expect(202)
+    ).body as { jobs: Job[]; count: number };
+    expect(initialBatch.count).toBe(2);
+    const initialDone = await waitForJobs(
+      proj.id,
+      initialBatch.jobs.map((j) => j.id),
+      90_000,
+    );
+    for (const j of initialDone) expect(j.status, j.error).toBe('completed');
+
+    // Mark only Shot 1 for replacement
+    await request(app)
+      .patch(`/api/projects/${proj.id}/shots/${shot1.id}`)
+      .send({ replaceClip: true })
+      .expect(200);
+
+    const replaceBatch = (
+      await request(app)
+        .post(`/api/projects/${proj.id}/generate-all`)
+        .send({ kind: 'clips', onlyMissing: true })
+        .expect(202)
+    ).body as { jobs: Job[]; count: number };
+    expect(replaceBatch.count).toBe(1);
+    expect(replaceBatch.jobs[0].shotId).toBe(shot1.id);
+
+    const [repDone] = await waitForJobs(proj.id, [replaceBatch.jobs[0].id], 60_000);
+    expect(repDone.status, repDone.error).toBe('completed');
+
+    const fresh = (await request(app).get(`/api/projects/${proj.id}`).expect(200)).body as Project;
+    const freshShot1 = fresh.scenes[0].shots.find((s) => s.id === shot1.id)!;
+    const freshShot2 = fresh.scenes[0].shots.find((s) => s.id === shot2.id)!;
+    expect(freshShot1.clipTakes).toHaveLength(2);
+    expect(freshShot1.activeClipTakeId).toBe(freshShot1.clipTakes[1].id);
+    expect(freshShot1.replaceClip).toBe(false);
+    expect(freshShot2.clipTakes).toHaveLength(1);
+  }, 120_000);
+
+  it('exposes empty initial rate-limit cooldown state via GET /api/ratelimit', async () => {
+    const res = await request(app).get('/api/ratelimit').expect(200);
+    expect(res.body).toEqual({ cooldownUntilMs: 0, reason: '' });
+  });
 });

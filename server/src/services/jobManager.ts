@@ -12,6 +12,7 @@ import {
   type Job,
   type JobType,
   type Project,
+  type RateLimitState,
   type Take,
   type TranscriptionRequest,
 } from '@sonorreel/shared';
@@ -24,7 +25,8 @@ import { transcribeProjectAudio } from './transcriptionService.js';
 
 export type JobEvent =
   | { event: 'job'; job: Job }
-  | { event: 'project'; projectId: string; updatedAt: string };
+  | { event: 'project'; projectId: string; updatedAt: string }
+  | { event: 'ratelimit'; state: RateLimitState };
 
 interface QueuedTask {
   job: Job;
@@ -80,16 +82,77 @@ class JobManager {
   private activeGen = 0;
   private activeAssemble = 0;
   private readonly maxGenConcurrency = 2;
+  private cooldownUntilMs = 0;
+  private cooldownReason = '';
+  private lastCloudGenFinishedAt = 0;
+  private readonly cloudMinGapMs = 2_500;
 
   constructor() {
     this.emitter.setMaxListeners(100);
   }
 
+  getRateLimitState(): RateLimitState {
+    if (Date.now() >= this.cooldownUntilMs) {
+      return { cooldownUntilMs: 0, reason: '' };
+    }
+    return {
+      cooldownUntilMs: this.cooldownUntilMs,
+      reason: this.cooldownReason,
+    };
+  }
+
+  recordRateLimitCooldown(untilMs: number, reason: string): void {
+    if (!Number.isFinite(untilMs) || untilMs <= Date.now()) return;
+    if (untilMs <= this.cooldownUntilMs) return;
+    this.cooldownUntilMs = Math.round(untilMs);
+    this.cooldownReason = reason;
+    this.emitter.emit('ratelimit', {
+      event: 'ratelimit',
+      state: this.getRateLimitState(),
+    } satisfies JobEvent);
+  }
+
+  private async waitForCloudPacing(
+    signal: AbortSignal,
+    update: (progress: number, message: string) => void,
+    labelPrefix: string,
+  ): Promise<void> {
+    const sleepTick = (ms: number) =>
+      new Promise<void>((resolve, reject) => {
+        if (signal.aborted) return reject(new Error('Cancelled by user'));
+        const timer = setTimeout(() => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(new Error('Cancelled by user'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+
+    while (Date.now() < this.cooldownUntilMs) {
+      const remainingMs = this.cooldownUntilMs - Date.now();
+      const remainingSec = Math.max(1, Math.ceil(remainingMs / 1_000));
+      update(0.02, `${labelPrefix}Waiting for quota cooldown (${remainingSec}s)…`);
+      await sleepTick(Math.min(1_000, remainingMs));
+    }
+
+    if (this.lastCloudGenFinishedAt > 0) {
+      const elapsed = Date.now() - this.lastCloudGenFinishedAt;
+      if (elapsed < this.cloudMinGapMs) {
+        await sleepTick(this.cloudMinGapMs - elapsed);
+      }
+    }
+  }
+
   subscribe(projectId: string, listener: (evt: JobEvent) => void): () => void {
     const channel = `project:${projectId}`;
     this.emitter.on(channel, listener);
+    this.emitter.on('ratelimit', listener);
     return () => {
       this.emitter.off(channel, listener);
+      this.emitter.off('ratelimit', listener);
     };
   }
 
@@ -167,7 +230,9 @@ class JobManager {
   }
 
   private drain(): void {
-    while (this.activeGen < this.maxGenConcurrency && this.genQueue.length > 0) {
+    const isCloud = getSettings().activeProvider !== 'mock';
+    const maxConc = isCloud ? 1 : this.maxGenConcurrency;
+    while (this.activeGen < maxConc && this.genQueue.length > 0) {
       const task = this.genQueue.shift()!;
       this.runTask(task);
     }
@@ -266,28 +331,40 @@ class JobManager {
         const filename = `kf-${curShot.id}-${takeId}.png`;
         const outputPath = resolveMediaFile(projectId, 'keyframes', filename);
 
+        const isCloud = settings.activeProvider !== 'mock';
         const labelPrefix = `${curScene.title} · S${curLoc.shotIndex + 1}: `;
-        const res = await provider.generateKeyframe({
-          outputPath,
-          prompt: composed.prompt,
-          negativePrompt: composed.negativePrompt,
-          aspectRatio: project.styleBible.aspectRatio,
-          resolution: project.styleBible.defaultResolution,
-          tier,
-          seed,
-          sceneIndex: curLoc.sceneIndex,
-          shotIndex: curLoc.shotIndex,
-          totalShots: curScene.shots.length,
-          title: curScene.title,
-          lyrics: curScene.lyrics,
-          description: curShot.promptOverride?.trim() || curScene.description,
-          mood: curScene.mood,
-          cameraMove: curScene.cameraMove,
-          durationSec: curShot.targetDurationSec,
-          referenceImages,
-          onProgress: (frac, msg) => update(frac, `${labelPrefix}${msg}`),
-          signal,
-        });
+        if (isCloud) {
+          await this.waitForCloudPacing(signal, update, labelPrefix);
+        }
+        let res;
+        try {
+          res = await provider.generateKeyframe({
+            outputPath,
+            prompt: composed.prompt,
+            negativePrompt: composed.negativePrompt,
+            aspectRatio: project.styleBible.aspectRatio,
+            resolution: project.styleBible.defaultResolution,
+            tier,
+            seed,
+            sceneIndex: curLoc.sceneIndex,
+            shotIndex: curLoc.shotIndex,
+            totalShots: curScene.shots.length,
+            title: curScene.title,
+            lyrics: curScene.lyrics,
+            description: curShot.promptOverride?.trim() || curScene.description,
+            mood: curScene.mood,
+            cameraMove: curScene.cameraMove,
+            durationSec: curShot.targetDurationSec,
+            referenceImages,
+            onProgress: (frac, msg) => update(frac, `${labelPrefix}${msg}`),
+            onRateLimit: (untilMs, reason) => this.recordRateLimitCooldown(untilMs, reason),
+            signal,
+          });
+        } finally {
+          if (isCloud) {
+            this.lastCloudGenFinishedAt = Date.now();
+          }
+        }
 
         // Re-read fresh project before persisting to avoid overwriting concurrent updates.
         const fresh = getProject(projectId);
@@ -399,31 +476,43 @@ class JobManager {
             availableAssets,
           );
 
+          const isCloud = settings.activeProvider !== 'mock';
           const labelPrefix = `${curScene.title} · S${curLoc.shotIndex + 1}: `;
-          const res = await provider.generateClip({
-            outputPath,
-            prompt: composed.prompt,
-            negativePrompt: composed.negativePrompt,
-            aspectRatio: project.styleBible.aspectRatio,
-            resolution: project.styleBible.defaultResolution,
-            tier,
-            durationSec: curShot.requestDurationSec,
-            generateAudio: project.styleBible.generateAudio,
-            seed,
-            sceneIndex: curLoc.sceneIndex,
-            shotIndex: curLoc.shotIndex,
-            totalShots: curScene.shots.length,
-            title: curScene.title,
-            lyrics: curScene.lyrics,
-            description: curShot.promptOverride?.trim() || curScene.description,
-            mood: curScene.mood,
-            cameraMove: curScene.cameraMove,
-            firstFramePath,
-            firstFrameMimeType,
-            referenceImages,
-            onProgress: (frac, msg) => update(frac, `${labelPrefix}${msg}`),
-            signal,
-          });
+          if (isCloud) {
+            await this.waitForCloudPacing(signal, update, labelPrefix);
+          }
+          let res;
+          try {
+            res = await provider.generateClip({
+              outputPath,
+              prompt: composed.prompt,
+              negativePrompt: composed.negativePrompt,
+              aspectRatio: project.styleBible.aspectRatio,
+              resolution: project.styleBible.defaultResolution,
+              tier,
+              durationSec: curShot.requestDurationSec,
+              generateAudio: project.styleBible.generateAudio,
+              seed,
+              sceneIndex: curLoc.sceneIndex,
+              shotIndex: curLoc.shotIndex,
+              totalShots: curScene.shots.length,
+              title: curScene.title,
+              lyrics: curScene.lyrics,
+              description: curShot.promptOverride?.trim() || curScene.description,
+              mood: curScene.mood,
+              cameraMove: curScene.cameraMove,
+              firstFramePath,
+              firstFrameMimeType,
+              referenceImages,
+              onProgress: (frac, msg) => update(frac, `${labelPrefix}${msg}`),
+              onRateLimit: (untilMs, reason) => this.recordRateLimitCooldown(untilMs, reason),
+              signal,
+            });
+          } finally {
+            if (isCloud) {
+              this.lastCloudGenFinishedAt = Date.now();
+            }
+          }
 
           const fresh = getProject(projectId);
           if (!fresh) throw new Error('Project deleted');
@@ -449,6 +538,7 @@ class JobManager {
           targetShot.clipTakes.push(take);
           targetShot.activeClipTakeId = take.id;
           targetShot.stale = false;
+          targetShot.replaceClip = false;
           const saved = saveProject(fresh);
           this.notifyProjectUpdated(saved);
 
@@ -478,7 +568,10 @@ class JobManager {
           }
           created.push(this.enqueueKeyframe(projectId, shot.id));
         } else {
-          if (onlyMissing && shot.activeClipTakeId && shot.clipTakes.some((t) => t.id === shot.activeClipTakeId)) {
+          const hasActiveClip = Boolean(
+            shot.activeClipTakeId && shot.clipTakes.some((t) => t.id === shot.activeClipTakeId),
+          );
+          if (onlyMissing && hasActiveClip && !shot.replaceClip) {
             continue;
           }
           created.push(this.enqueueClip(projectId, shot.id));

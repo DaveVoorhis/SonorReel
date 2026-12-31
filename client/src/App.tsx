@@ -13,6 +13,7 @@ import {
   type Project,
   type ProjectSummary,
   type PublicSettings,
+  type RateLimitState,
   type Scene,
   type StyleBible,
 } from '@sonorreel/shared';
@@ -39,10 +40,13 @@ export function App() {
   const [settings, setSettings] = useState<PublicSettings | null>(null);
   const [fxRates, setFxRates] = useState<FxRatesPayload | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [rateLimit, setRateLimit] = useState<RateLimitState>({ cooldownUntilMs: 0, reason: '' });
+  const [cooldownNowMs, setCooldownNowMs] = useState(() => Date.now());
 
   const [activeTab, setActiveTab] = useState<StudioTab>('timeline');
   const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
+  const [previewMediaMode, setPreviewMediaMode] = useState<'clip' | 'keyframe'>('clip');
 
   const [playheadSec, setPlayheadSec] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -58,6 +62,8 @@ export function App() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeProjectRef = useRef<Project | null>(activeProject);
   activeProjectRef.current = activeProject;
+  const selectedShotIdRef = useRef<string | null>(selectedShotId);
+  selectedShotIdRef.current = selectedShotId;
   const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const pendingSavesRef = useRef(0);
   const flushDraftRef = useRef<(() => Promise<void>) | null>(null);
@@ -147,6 +153,7 @@ export function App() {
           .getFxRates(false, s.displayCurrency !== 'USD' ? s.displayCurrency : undefined)
           .then(setFxRates)
           .catch(() => {});
+        api.getRateLimit().then(setRateLimit).catch(() => {});
         if (list.length > 0) {
           await loadProject(list[0].id);
         }
@@ -167,6 +174,10 @@ export function App() {
       }
       return [job, ...prev].slice(0, 60);
     });
+    if (job.status === 'completed' && job.shotId && job.shotId === selectedShotIdRef.current) {
+      if (job.type === 'keyframe') setPreviewMediaMode('keyframe');
+      else if (job.type === 'clip') setPreviewMediaMode('clip');
+    }
   }, []);
 
   const handleProjectChanged = useCallback(() => {
@@ -184,7 +195,25 @@ export function App() {
     });
   }, [refreshProjectsList, refreshSharedAssets]);
 
-  useProjectEvents(activeProject?.id ?? null, handleJobEvent, handleProjectChanged);
+  useProjectEvents(activeProject?.id ?? null, handleJobEvent, handleProjectChanged, setRateLimit);
+
+  useEffect(() => {
+    if (rateLimit.cooldownUntilMs <= Date.now()) return;
+    setCooldownNowMs(Date.now());
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setCooldownNowMs(now);
+      if (now >= rateLimit.cooldownUntilMs) {
+        clearInterval(timer);
+      }
+    }, 500);
+    return () => clearInterval(timer);
+  }, [rateLimit.cooldownUntilMs]);
+
+  const cooldownRemainingSec =
+    rateLimit.cooldownUntilMs > cooldownNowMs
+      ? Math.max(1, Math.ceil((rateLimit.cooldownUntilMs - cooldownNowMs) / 1_000))
+      : 0;
 
   // Sync selected shot whenever selected scene changes
   const selectedScene = useMemo(
@@ -420,6 +449,7 @@ export function App() {
         continuityMode?: 'independent' | 'last-frame';
         activeKeyframeTakeId?: string;
         activeClipTakeId?: string;
+        replaceClip?: boolean;
       },
     ): Promise<void> =>
       enqueueSave(async () => {
@@ -434,6 +464,23 @@ export function App() {
         }
       }),
     [enqueueSave, showError],
+  );
+
+  const handleDeleteTake = useCallback(
+    (shotId: string, kind: 'keyframe' | 'clip', takeId: string): Promise<void> =>
+      enqueueSave(async () => {
+        const current = activeProjectRef.current;
+        if (!current) return;
+        try {
+          const updated = await api.deleteTake(current.id, shotId, takeId);
+          activeProjectRef.current = updated;
+          setActiveProject(updated);
+          showInfo(kind === 'keyframe' ? 'Deleted keyframe take.' : 'Deleted clip take.');
+        } catch (err) {
+          showError(err);
+        }
+      }),
+    [enqueueSave, showError, showInfo],
   );
 
   const handleEnhanceScene = async (sceneId: string): Promise<string | null> => {
@@ -610,11 +657,14 @@ export function App() {
                   provider={provider}
                   currencyConfig={currencyConfig}
                   jobs={jobs}
+                  cooldownRemainingSec={cooldownRemainingSec}
+                  cooldownReason={rateLimit.reason}
                   flushDraftRef={flushDraftRef}
                   onSelectShot={setSelectedShotId}
                   onUpdateScene={handleUpdateSingleScene}
                   onEnhanceScene={handleEnhanceScene}
                   onGenerateKeyframe={(shotId) => {
+                    setSelectedShotId(shotId);
                     void flushPendingSaves().then(() => {
                       const current = activeProjectRef.current;
                       if (!current) return;
@@ -622,6 +672,7 @@ export function App() {
                     });
                   }}
                   onGenerateClip={(shotId) => {
+                    setSelectedShotId(shotId);
                     void flushPendingSaves().then(() => {
                       const current = activeProjectRef.current;
                       if (!current) return;
@@ -629,11 +680,16 @@ export function App() {
                     });
                   }}
                   onSelectTake={(shotId, kind, takeId) => {
+                    setSelectedShotId(shotId);
+                    setPreviewMediaMode(kind);
                     const patch =
                       kind === 'keyframe'
                         ? { activeKeyframeTakeId: takeId }
                         : { activeClipTakeId: takeId };
                     void handleUpdateShot(shotId, patch);
+                  }}
+                  onDeleteTake={(shotId, kind, takeId) => {
+                    void handleDeleteTake(shotId, kind, takeId);
                   }}
                   onUpdateShot={handleUpdateShot}
                 />
@@ -651,6 +707,9 @@ export function App() {
                 shot={selectedShot}
                 jobs={jobs}
                 audioRef={audioRef}
+                previewMode={previewMediaMode}
+                cooldownRemainingSec={cooldownRemainingSec}
+                onPreviewModeChange={setPreviewMediaMode}
                 onGenerateAllKeyframes={() => {
                   void flushPendingSaves().then(() => {
                     const current = activeProjectRef.current;
@@ -685,6 +744,7 @@ export function App() {
             project={activeProject}
             sharedAssets={sharedAssets}
             currencyConfig={currencyConfig}
+            cooldownRemainingSec={cooldownRemainingSec}
             onSaveStyleBible={async (patch: Partial<StyleBible>) => {
               const updated = await api.updateProject(activeProject.id, { styleBible: patch });
               setActiveProject(updated);

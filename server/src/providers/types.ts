@@ -33,6 +33,7 @@ export interface GenerateKeyframeInput {
   durationSec: number;
   referenceImages?: ReferenceImageInput[];
   onProgress?: (fraction: number, message: string) => void;
+  onRateLimit?: (cooldownUntilMs: number, reason: string) => void;
   signal?: AbortSignal;
 }
 
@@ -63,6 +64,7 @@ export interface GenerateClipInput {
   firstFrameMimeType?: string;
   referenceImages: ReferenceImageInput[];
   onProgress?: (fraction: number, message: string) => void;
+  onRateLimit?: (cooldownUntilMs: number, reason: string) => void;
   signal?: AbortSignal;
 }
 

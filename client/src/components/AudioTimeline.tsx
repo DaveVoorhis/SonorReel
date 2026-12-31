@@ -226,12 +226,19 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
     const readyClips = scene.shots.filter(
       (sh) => sh.activeClipTakeId && sh.clipTakes.some((t) => t.id === sh.activeClipTakeId),
     ).length;
+    const markedReplace = scene.shots.filter(
+      (sh) =>
+        sh.replaceClip &&
+        sh.activeClipTakeId &&
+        sh.clipTakes.some((t) => t.id === sh.activeClipTakeId),
+    ).length;
     const readyKfs = scene.shots.filter(
       (sh) => sh.activeKeyframeTakeId && sh.keyframeTakes.some((t) => t.id === sh.activeKeyframeTakeId),
     ).length;
 
     let base = 'bg-[#1c202c] border-[#2e3548]';
     if (isBusy) base = 'bg-indigo-950/70 border-indigo-400/70';
+    else if (markedReplace > 0) base = 'bg-amber-950/45 border-amber-500/55';
     else if (totalShots > 0 && readyClips === totalShots) base = 'bg-emerald-950/55 border-emerald-500/50';
     else if (totalShots > 0 && readyKfs === totalShots) base = 'bg-amber-950/45 border-amber-500/45';
 
@@ -420,6 +427,12 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
               const readyClips = scene.shots.filter(
                 (sh) => sh.activeClipTakeId && sh.clipTakes.some((t) => t.id === sh.activeClipTakeId),
               ).length;
+              const markedReplace = scene.shots.filter(
+                (sh) =>
+                  sh.replaceClip &&
+                  sh.activeClipTakeId &&
+                  sh.clipTakes.some((t) => t.id === sh.activeClipTakeId),
+              ).length;
 
               return (
                 <React.Fragment key={scene.id}>
@@ -436,8 +449,16 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
                       <span className="truncate text-[11px] font-semibold text-slate-100">
                         {idx + 1}. {scene.title}
                       </span>
-                      <span className="shrink-0 rounded bg-black/40 px-1 text-[9px] font-mono-time text-slate-300">
+                      <span className="shrink-0 flex items-center gap-1 rounded bg-black/40 px-1 text-[9px] font-mono-time text-slate-300">
                         {isBusy ? '…' : `${readyClips}/${scene.shots.length}`}
+                        {!isBusy && markedReplace > 0 && (
+                          <span
+                            title={`${markedReplace} clip(s) marked to replace`}
+                            className="text-amber-300"
+                          >
+                            ↻{markedReplace}
+                          </span>
+                        )}
                       </span>
                     </div>
                     <div className="flex w-full items-center justify-between gap-1">

@@ -166,6 +166,134 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+export function isRateLimitError(err: unknown): boolean {
+  if (err && typeof err === 'object') {
+    const rec = err as { status?: unknown; code?: unknown; error?: { code?: unknown; status?: unknown } };
+    if (rec.status === 429 || rec.code === 429 || rec.error?.code === 429) {
+      return true;
+    }
+    if (rec.error?.status === 'RESOURCE_EXHAUSTED') {
+      return true;
+    }
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /\b429\b|RESOURCE_EXHAUSTED|too many requests|rate limit/i.test(msg);
+}
+
+function readRetryAfterHeader(headers: unknown): string | null {
+  if (!headers || typeof headers !== 'object') return null;
+  const h = headers as { get?: (name: string) => string | null | undefined; [k: string]: unknown };
+  if (typeof h.get === 'function') {
+    const val = h.get('retry-after');
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  for (const key of ['retry-after', 'Retry-After']) {
+    const val = h[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+    if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+  }
+  return null;
+}
+
+export function extractRetryAfterMs(err: unknown): number | null {
+  if (!err || typeof err !== 'object') return null;
+  const rec = err as { headers?: unknown; response?: { headers?: unknown } };
+  const raw = readRetryAfterHeader(rec.headers) ?? readRetryAfterHeader(rec.response?.headers);
+  if (!raw) return null;
+
+  let ms: number | null = null;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    ms = seconds * 1_000;
+  } else {
+    const parsedDate = Date.parse(raw);
+    if (Number.isFinite(parsedDate)) {
+      const diff = parsedDate - Date.now();
+      if (diff > 0) ms = diff;
+    }
+  }
+  if (ms === null || !Number.isFinite(ms) || ms <= 0) return null;
+  return Math.max(1_000, Math.min(120_000, Math.round(ms)));
+}
+
+export function computeBackoffDelayMs(
+  attempt: number,
+  retryAfterMs?: number | null,
+  rand = Math.random(),
+): number {
+  const safeAttempt = Math.max(1, attempt);
+  const base = Math.min(45_000, 5_000 * 2 ** (safeAttempt - 1));
+  const clampedRand = Math.max(0, Math.min(1, rand));
+  const jittered = Math.round(base * (1 + clampedRand * 0.25));
+  if (retryAfterMs != null && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    const clampedRetryAfter = Math.max(1_000, Math.min(120_000, Math.round(retryAfterMs)));
+    if (clampedRetryAfter > jittered) return clampedRetryAfter;
+  }
+  return jittered;
+}
+
+async function sleepWithCountdown(
+  delayMs: number,
+  signal: AbortSignal | undefined,
+  onTick?: (remainingSec: number) => void,
+): Promise<void> {
+  const deadline = Date.now() + delayMs;
+  while (true) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return;
+    onTick?.(Math.max(1, Math.ceil(remainingMs / 1_000)));
+    await sleep(Math.min(1_000, remainingMs), signal);
+  }
+}
+
+export interface RateLimitRetryOptions<T> {
+  fn: () => Promise<T>;
+  maxRetries?: number;
+  signal?: AbortSignal;
+  onRetryWait?: (delayMs: number, attempt: number, maxRetries: number) => void;
+  onCountdownTick?: (remainingSec: number, attempt: number, maxRetries: number) => void;
+  sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  randFn?: () => number;
+}
+
+export async function withRateLimitRetry<T>(opts: RateLimitRetryOptions<T>): Promise<T> {
+  const maxRetries = opts.maxRetries ?? 4;
+  const randFn = opts.randFn ?? Math.random;
+
+  for (let attempt = 0; ; attempt += 1) {
+    if (opts.signal?.aborted) {
+      throw new Error('Cancelled by user');
+    }
+    try {
+      return await opts.fn();
+    } catch (err) {
+      if (opts.signal?.aborted) {
+        throw new Error('Cancelled by user');
+      }
+      if (!isRateLimitError(err)) {
+        throw err;
+      }
+      if (attempt >= maxRetries) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Vertex AI quota busy (429 RESOURCE_EXHAUSTED) after ${maxRetries + 1} attempts. Please wait a moment and try again. (${detail})`,
+        );
+      }
+      const retryAttempt = attempt + 1;
+      const delayMs = computeBackoffDelayMs(retryAttempt, extractRetryAfterMs(err), randFn());
+      opts.onRetryWait?.(delayMs, retryAttempt, maxRetries);
+      if (opts.sleepFn) {
+        opts.onCountdownTick?.(Math.max(1, Math.ceil(delayMs / 1_000)), retryAttempt, maxRetries);
+        await opts.sleepFn(delayMs, opts.signal);
+      } else {
+        await sleepWithCountdown(delayMs, opts.signal, (remainingSec) =>
+          opts.onCountdownTick?.(remainingSec, retryAttempt, maxRetries),
+        );
+      }
+    }
+  }
+}
+
 export class VeoProvider implements VideoProvider {
   readonly id: 'veo-gemini' | 'veo-vertex';
   private readonly settings: ProviderSettings;
@@ -216,32 +344,45 @@ export class VeoProvider implements VideoProvider {
 
     let imageBytes: string | undefined;
     try {
-      if (model.startsWith('gemini-')) {
-        const contents = buildGeminiKeyframeContents(
-          input.prompt,
-          input.negativePrompt,
-          input.referenceImages ?? [],
-        );
-        const response = await ai.models.generateContent({
-          model,
-          contents,
-          config: {
-            responseModalities: ['TEXT', 'IMAGE'],
-            imageConfig: { aspectRatio: input.aspectRatio },
-            abortSignal: input.signal,
-          },
-        });
-        const parts = response.candidates?.[0]?.content?.parts ?? [];
-        const imgPart = parts.find((p) => p.inlineData?.data);
-        imageBytes = imgPart?.inlineData?.data;
-      } else {
-        const response = await ai.models.generateImages({
-          model,
-          prompt: input.prompt,
-          config: buildGenerateImagesConfig(this.id, input),
-        });
-        imageBytes = response.generatedImages?.[0]?.image?.imageBytes;
-      }
+      imageBytes = await withRateLimitRetry({
+        signal: input.signal,
+        onRetryWait: (delayMs) => {
+          input.onRateLimit?.(Date.now() + delayMs, 'Vertex AI quota busy (429)');
+        },
+        onCountdownTick: (remSec, attempt, maxRetries) => {
+          input.onProgress?.(
+            0.15,
+            `Vertex busy (429) — retrying in ${remSec}s (attempt ${attempt}/${maxRetries})…`,
+          );
+        },
+        fn: async () => {
+          if (model.startsWith('gemini-')) {
+            const contents = buildGeminiKeyframeContents(
+              input.prompt,
+              input.negativePrompt,
+              input.referenceImages ?? [],
+            );
+            const response = await ai.models.generateContent({
+              model,
+              contents,
+              config: {
+                responseModalities: ['TEXT', 'IMAGE'],
+                imageConfig: { aspectRatio: input.aspectRatio },
+                abortSignal: input.signal,
+              },
+            });
+            const parts = response.candidates?.[0]?.content?.parts ?? [];
+            const imgPart = parts.find((p) => p.inlineData?.data);
+            return imgPart?.inlineData?.data;
+          }
+          const response = await ai.models.generateImages({
+            model,
+            prompt: input.prompt,
+            config: buildGenerateImagesConfig(this.id, input),
+          });
+          return response.generatedImages?.[0]?.image?.imageBytes;
+        },
+      });
     } catch (err) {
       throw wrapVertexAuthError(this.id, err);
     }
@@ -296,13 +437,26 @@ export class VeoProvider implements VideoProvider {
 
     input.onProgress?.(0.1, `Submitting to ${model} (${input.durationSec}s ${resolution})…`);
 
-    let operation;
+    let operation: Awaited<ReturnType<typeof ai.models.generateVideos>>;
     try {
-      operation = await ai.models.generateVideos({
-        model,
-        prompt: input.prompt,
-        ...(firstFrameImage ? { image: firstFrameImage } : {}),
-        config,
+      operation = await withRateLimitRetry({
+        signal: input.signal,
+        onRetryWait: (delayMs) => {
+          input.onRateLimit?.(Date.now() + delayMs, 'Vertex AI quota busy (429)');
+        },
+        onCountdownTick: (remSec, attempt, maxRetries) => {
+          input.onProgress?.(
+            0.1,
+            `Vertex busy (429) — retrying in ${remSec}s (attempt ${attempt}/${maxRetries})…`,
+          );
+        },
+        fn: () =>
+          ai.models.generateVideos({
+            model,
+            prompt: input.prompt,
+            ...(firstFrameImage ? { image: firstFrameImage } : {}),
+            config,
+          }),
       });
     } catch (err) {
       throw wrapVertexAuthError(this.id, err);
@@ -317,7 +471,20 @@ export class VeoProvider implements VideoProvider {
       input.onProgress?.(pct, `Generating video on ${model} (poll #${pollCount})…`);
       await sleep(10_000, input.signal);
       try {
-        operation = await ai.operations.getVideosOperation({ operation });
+        const currentOperation = operation;
+        operation = await withRateLimitRetry({
+          signal: input.signal,
+          onRetryWait: (delayMs) => {
+            input.onRateLimit?.(Date.now() + delayMs, 'Vertex AI quota busy (429)');
+          },
+          onCountdownTick: (remSec, attempt, maxRetries) => {
+            input.onProgress?.(
+              pct,
+              `Vertex busy (429) — retrying poll in ${remSec}s (attempt ${attempt}/${maxRetries})…`,
+            );
+          },
+          fn: () => ai.operations.getVideosOperation({ operation: currentOperation }),
+        });
       } catch (err) {
         throw wrapVertexAuthError(this.id, err);
       }

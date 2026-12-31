@@ -67,6 +67,7 @@ export interface Shot {
   clipTakes: Take[];
   activeClipTakeId?: string;
   stale?: boolean;
+  replaceClip?: boolean;
   lipSyncMode?: 'none' | 'vocal-pass';
 }
 
@@ -273,4 +274,9 @@ export interface AssembleOptions {
   burnLyrics: boolean;
   includeTransitions: boolean;
   allowPlaceholders?: boolean;
+}
+
+export interface RateLimitState {
+  cooldownUntilMs: number;
+  reason: string;
 }

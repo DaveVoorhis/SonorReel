@@ -10,6 +10,7 @@ import type {
   ProjectSummary,
   ProviderId,
   PublicSettings,
+  RateLimitState,
   Scene,
   StyleBible,
   TranscriptionEngine,
@@ -68,6 +69,7 @@ export function formatBytes(bytes: number): string {
 
 export const api = {
   health: () => requestJson<{ ok: boolean; ffmpegVersion: string; dataDir: string }>('/api/health'),
+  getRateLimit: () => requestJson<RateLimitState>('/api/ratelimit'),
   getSettings: () => requestJson<PublicSettings>('/api/settings'),
   updateSettings: (patch: {
     activeProvider?: ProviderId;
@@ -312,6 +314,7 @@ export const api = {
       activeKeyframeTakeId?: string;
       activeClipTakeId?: string;
       lipSyncMode?: 'none' | 'vocal-pass';
+      replaceClip?: boolean;
     },
   ) =>
     requestJson<Project>(`/api/projects/${encodeURIComponent(projectId)}/shots/${encodeURIComponent(shotId)}`, {
@@ -319,6 +322,11 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     }),
+  deleteTake: (projectId: string, shotId: string, takeId: string) =>
+    requestJson<Project>(
+      `/api/projects/${encodeURIComponent(projectId)}/shots/${encodeURIComponent(shotId)}/takes/${encodeURIComponent(takeId)}`,
+      { method: 'DELETE' },
+    ),
   generateKeyframe: (projectId: string, shotId: string) =>
     requestJson<Job>(
       `/api/projects/${encodeURIComponent(projectId)}/shots/${encodeURIComponent(shotId)}/generate-keyframe`,
@@ -354,6 +362,7 @@ export function useProjectEvents(
   projectId: string | null,
   onJob: (job: Job) => void,
   onProjectChanged: () => void,
+  onRateLimit?: (state: RateLimitState) => void,
 ): boolean {
   const [connected, setConnected] = useState(false);
 
@@ -374,6 +383,14 @@ export function useProjectEvents(
         // ignore malformed event
       }
     });
+    es.addEventListener('ratelimit', (evt) => {
+      try {
+        const state = JSON.parse((evt as MessageEvent).data) as RateLimitState;
+        onRateLimit?.(state);
+      } catch {
+        // ignore malformed event
+      }
+    });
     es.addEventListener('project', () => {
       onProjectChanged();
     });
@@ -385,7 +402,7 @@ export function useProjectEvents(
       es.close();
       setConnected(false);
     };
-  }, [projectId, onJob, onProjectChanged]);
+  }, [projectId, onJob, onProjectChanged, onRateLimit]);
 
   return connected;
 }
