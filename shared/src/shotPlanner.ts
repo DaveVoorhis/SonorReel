@@ -127,7 +127,7 @@ export function reconcileSceneShots(
       const durationChanged =
         Math.abs(prev.targetDurationSec - slot.targetDurationSec) > 0.05 ||
         prev.requestDurationSec !== slot.requestDurationSec;
-      const hasAnyTakes = prev.keyframeTakes.length > 0 || prev.clipTakes.length > 0;
+      const hasClipTakes = prev.clipTakes.length > 0;
       return {
         ...prev,
         index,
@@ -135,7 +135,7 @@ export function reconcileSceneShots(
         requestDurationSec: slot.requestDurationSec,
         continuityMode:
           index === 0 ? (scene.continuityFromPrevious ? 'last-frame' : prev.continuityMode) : prev.continuityMode,
-        stale: prev.stale || (durationChanged && hasAnyTakes),
+        stale: hasClipTakes ? Boolean(prev.stale || durationChanged) : false,
       };
     }
 

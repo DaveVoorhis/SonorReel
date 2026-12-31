@@ -312,6 +312,9 @@ class JobManager {
         const targetShot = fresh.scenes[freshLoc.sceneIndex].shots[freshLoc.shotIndex];
         targetShot.keyframeTakes.push(take);
         targetShot.activeKeyframeTakeId = take.id;
+        if (targetShot.clipTakes.length === 0) {
+          targetShot.stale = false;
+        }
         const saved = saveProject(fresh);
         this.notifyProjectUpdated(saved);
 

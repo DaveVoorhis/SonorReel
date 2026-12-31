@@ -93,7 +93,22 @@ describe('reconcileSceneShots', () => {
             },
           ],
           activeKeyframeTakeId: 'kf-1',
-          clipTakes: [],
+          clipTakes: [
+            {
+              id: 'clip-1',
+              kind: 'clip',
+              filename: 'clip-1.mp4',
+              provider: 'mock',
+              tier: 'fast',
+              resolution: '720p',
+              durationSec: 6,
+              promptUsed: 'test',
+              costUsd: 0,
+              seed: 42,
+              createdAt: new Date().toISOString(),
+            },
+          ],
+          activeClipTakeId: 'clip-1',
         },
       ],
     };
@@ -102,9 +117,58 @@ describe('reconcileSceneShots', () => {
     expect(reconciled).toHaveLength(2);
     expect(reconciled[0].id).toBe('existing-0');
     expect(reconciled[0].keyframeTakes).toHaveLength(1);
-    expect(reconciled[0].stale).toBe(true); // resized from 6s -> 8s
+    expect(reconciled[0].clipTakes).toHaveLength(1);
+    expect(reconciled[0].stale).toBe(true); // resized from 6s -> 8s with an existing clip
     expect(reconciled[1].id).toBe('shot-1');
     expect(reconciled[1].targetDurationSec).toBe(4);
+  });
+
+  it('does not mark keyframe-only shots stale when resized and clears leftover stale flags', () => {
+    const scene: Scene = {
+      id: 'scene-kf-only',
+      title: 'Chorus',
+      startSec: 0,
+      endSec: 12,
+      lyrics: '',
+      description: 'Wide shot',
+      mood: 'moody',
+      cameraMove: 'static',
+      transitionIn: 'cut',
+      transitionDurationSec: 0,
+      assetIds: [],
+      continuityFromPrevious: false,
+      shots: [
+        {
+          id: 'kf-only-0',
+          index: 0,
+          targetDurationSec: 6,
+          requestDurationSec: 6,
+          continuityMode: 'independent',
+          keyframeTakes: [
+            {
+              id: 'kf-1',
+              kind: 'keyframe',
+              filename: 'kf-1.png',
+              provider: 'mock',
+              tier: 'fast',
+              resolution: '720p',
+              promptUsed: 'test',
+              costUsd: 0,
+              seed: 42,
+              createdAt: new Date().toISOString(),
+            },
+          ],
+          activeKeyframeTakeId: 'kf-1',
+          clipTakes: [],
+          stale: true,
+        },
+      ],
+    };
+
+    const reconciled = reconcileSceneShots(scene, baseStyle, () => 'shot-new');
+    expect(reconciled[0].targetDurationSec).toBe(8);
+    expect(reconciled[0].keyframeTakes).toHaveLength(1);
+    expect(reconciled[0].stale).toBe(false);
   });
 
   it('locks 720p shots to 8s only when attached assets have images', () => {
