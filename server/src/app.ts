@@ -11,6 +11,7 @@ import {
   mergeAvailableAssets,
   parseLrc,
   reconcileSceneShots,
+  splitSceneIntoShotScenes,
   type AssetRef,
   type Scene,
   type StyleBible,
@@ -1104,6 +1105,42 @@ export function createApp(options?: CreateAppOptions): express.Express {
       shots: reconcileSceneShots(scene, project.styleBible, () => nanoid(8), availableAssets),
     }));
 
+    const saved = saveProject(project);
+    jobManager.notifyProjectUpdated(saved);
+    res.json(saved);
+  });
+
+  app.post('/api/projects/:id/scenes/:sceneId/split-shots', (req, res) => {
+    const project = getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+
+    const sceneIdx = project.scenes.findIndex((s) => s.id === req.params.sceneId);
+    if (sceneIdx < 0) return res.status(404).json({ error: 'Scene not found' });
+
+    const target = project.scenes[sceneIdx];
+    if ((target.shots?.length ?? 0) < 2) {
+      return res.status(400).json({ error: 'Scene must have at least 2 shots to split by shots.' });
+    }
+
+    const availableAssets = mergeAvailableAssets(project.assets, listSharedAssets());
+    const splitScenes = splitSceneIntoShotScenes(
+      target,
+      project.styleBible,
+      () => nanoid(8),
+      () => nanoid(8),
+      availableAssets,
+    );
+
+    if (sceneIdx !== project.scenes.length - 1 && splitScenes.length > 0) {
+      const lastSplit = splitScenes[splitScenes.length - 1];
+      splitScenes[splitScenes.length - 1] = {
+        ...lastSplit,
+        transitionOut: 'none',
+        transitionOutDurationSec: 0,
+      };
+    }
+
+    project.scenes.splice(sceneIdx, 1, ...splitScenes);
     const saved = saveProject(project);
     jobManager.notifyProjectUpdated(saved);
     res.json(saved);

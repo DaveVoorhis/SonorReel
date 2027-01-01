@@ -9,6 +9,7 @@ import {
   Scissors,
   SkipBack,
   SkipForward,
+  SquareSplitHorizontal,
   Trash2,
   Upload,
   ZoomIn,
@@ -32,6 +33,8 @@ interface AudioTimelineProps {
   onCommitScenes: (scenes: Scene[]) => void;
   onAddScene: () => void;
   onSplitAtPlayhead: () => void;
+  onSplitByShots: () => void;
+  isSplittingByShots?: boolean;
   onDeleteScene: () => void;
   onOpenImportLyrics: () => void;
   onOpenTranscribe: () => void;
@@ -54,6 +57,8 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
   onCommitScenes,
   onAddScene,
   onSplitAtPlayhead,
+  onSplitByShots,
+  isSplittingByShots = false,
   onDeleteScene,
   onOpenImportLyrics,
   onOpenTranscribe,
@@ -82,6 +87,7 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
   );
 
   const displayScenes = dragState ? dragState.draftScenes : project.scenes;
+  const selectedScene = project.scenes.find((s) => s.id === selectedSceneId) ?? null;
 
   const activeJobSceneIds = useMemo(() => {
     const set = new Set<string>();
@@ -357,6 +363,21 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
           >
             <Scissors className="h-3.5 w-3.5" />
             Split (S)
+          </button>
+
+          <button
+            type="button"
+            onClick={onSplitByShots}
+            disabled={!selectedScene || selectedScene.shots.length < 2 || isSplittingByShots}
+            title={
+              selectedScene && selectedScene.shots.length >= 2
+                ? `Split "${selectedScene.title}" into ${selectedScene.shots.length} scenes (1 shot each)`
+                : 'Select a scene with 2 or more shots to split into 1-shot scenes'
+            }
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-[#2a3040] bg-[#1c202c] px-2.5 text-[11px] font-medium text-slate-200 transition hover:border-amber-500/60 hover:text-amber-200 disabled:opacity-40"
+          >
+            <SquareSplitHorizontal className="h-3.5 w-3.5" />
+            Split Shots
           </button>
 
           <button

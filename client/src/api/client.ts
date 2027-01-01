@@ -306,6 +306,11 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ scenes }),
     }),
+  splitSceneByShots: (projectId: string, sceneId: string) =>
+    requestJson<Project>(
+      `/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}/split-shots`,
+      { method: 'POST' },
+    ),
   importLyrics: (projectId: string, mode: 'lrc' | 'plain', text: string) =>
     requestJson<Project>(`/api/projects/${encodeURIComponent(projectId)}/scenes/import-lyrics`, {
       method: 'POST',

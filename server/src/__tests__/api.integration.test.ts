@@ -849,4 +849,113 @@ describe('SonorReel API end-to-end (Mock Studio)', () => {
     expect(finalProbe.audioCodec).toBe('aac');
     expect(Math.abs(finalProbe.durationSec - 12.0)).toBeLessThanOrEqual(0.25);
   }, 120_000);
+
+  it('splits a multi-shot scene into contiguous 1-shot scenes while preserving takes, transitions, and prompt overrides', async () => {
+    const created = (
+      await request(app).post('/api/projects').send({ name: 'Split Shots Test' }).expect(201)
+    ).body as Project;
+
+    const putRes = await request(app)
+      .put(`/api/projects/${created.id}/scenes`)
+      .send({
+        scenes: [
+          {
+            id: 'sc-multi',
+            title: 'Epic Chorus',
+            startSec: 0,
+            endSec: 14,
+            lyrics: 'Soaring through the night',
+            description: 'Base chorus visual description',
+            mood: 'Electric blue',
+            cameraMove: 'orbit',
+            transitionIn: 'fade-from-black',
+            transitionDurationSec: 1.0,
+            transitionOut: 'fade-to-black',
+            transitionOutDurationSec: 0.9,
+            tierOverride: null,
+            assetIds: [],
+            continuityFromPrevious: false,
+          },
+        ],
+      })
+      .expect(200);
+    const initial = putRes.body as Project;
+    expect(initial.scenes).toHaveLength(1);
+    expect(initial.scenes[0].shots).toHaveLength(2);
+    const [shot1, shot2] = initial.scenes[0].shots;
+
+    // Generate keyframes for both shots.
+    const kf1 = (
+      await request(app)
+        .post(`/api/projects/${created.id}/shots/${shot1.id}/generate-keyframe`)
+        .expect(202)
+    ).body as Job;
+    const kf2 = (
+      await request(app)
+        .post(`/api/projects/${created.id}/shots/${shot2.id}/generate-keyframe`)
+        .expect(202)
+    ).body as Job;
+    const kfDone = await waitForJobs(created.id, [kf1.id, kf2.id], 60_000);
+    for (const j of kfDone) expect(j.status, j.error).toBe('completed');
+
+    // Set promptOverride and continuityMode: 'independent' on shot 2.
+    await request(app)
+      .patch(`/api/projects/${created.id}/shots/${shot2.id}`)
+      .send({
+        promptOverride: 'Tight close-up of rain hitting glass',
+        continuityMode: 'independent',
+      })
+      .expect(200);
+
+    // Split by shots.
+    const splitRes = await request(app)
+      .post(`/api/projects/${created.id}/scenes/sc-multi/split-shots`)
+      .expect(200);
+    const afterSplit = splitRes.body as Project;
+    expect(afterSplit.scenes).toHaveLength(2);
+
+    const [part1, part2] = afterSplit.scenes;
+    expect(part1.id).toBe('sc-multi');
+    expect(part1.startSec).toBe(0);
+    expect(part1.endSec).toBe(part2.startSec);
+    expect(part2.endSec).toBe(14);
+
+    expect(part1.transitionIn).toBe('fade-from-black');
+    expect(part1.transitionDurationSec).toBe(1.0);
+    expect(part1.transitionOut).toBe('none');
+    expect(part1.transitionOutDurationSec).toBe(0);
+    expect(part1.description).toBe('Base chorus visual description');
+    expect(part1.shots).toHaveLength(1);
+    expect(part1.shots[0].id).toBe(shot1.id);
+    expect(part1.shots[0].keyframeTakes).toHaveLength(1);
+    expect(
+      fs.existsSync(
+        resolveMediaFile(created.id, 'keyframes', part1.shots[0].keyframeTakes[0].filename),
+      ),
+    ).toBe(true);
+
+    expect(part2.transitionIn).toBe('cut');
+    expect(part2.transitionDurationSec).toBe(0);
+    expect(part2.transitionOut).toBe('fade-to-black');
+    expect(part2.transitionOutDurationSec).toBe(0.9);
+    expect(part2.continuityFromPrevious).toBe(false);
+    expect(part2.description).toBe('Tight close-up of rain hitting glass');
+    expect(part2.shots).toHaveLength(1);
+    expect(part2.shots[0].id).toBe(shot2.id);
+    expect(part2.shots[0].promptOverride).toBeUndefined();
+    expect(part2.shots[0].keyframeTakes).toHaveLength(1);
+    expect(
+      fs.existsSync(
+        resolveMediaFile(created.id, 'keyframes', part2.shots[0].keyframeTakes[0].filename),
+      ),
+    ).toBe(true);
+
+    // Splitting a 1-shot scene returns 400; unknown scene returns 404.
+    await request(app)
+      .post(`/api/projects/${created.id}/scenes/${part1.id}/split-shots`)
+      .expect(400);
+    await request(app)
+      .post(`/api/projects/${created.id}/scenes/does-not-exist/split-shots`)
+      .expect(404);
+  }, 90_000);
 });

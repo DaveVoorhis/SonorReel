@@ -24,6 +24,10 @@ function roundToMs(sec: number): number {
   return Math.round(sec * 1000) / 1000;
 }
 
+function roundToCentisec(sec: number): number {
+  return Math.round(sec * 100) / 100;
+}
+
 /**
  * Splits a scene duration into Veo-compatible shot slots whose target durations
  * sum exactly to sceneDurationSec without creating tiny (<1.5s) orphan tail shots.
@@ -149,6 +153,99 @@ export function reconcileSceneShots(
       clipTakes: [],
       stale: false,
       lipSyncMode: 'none',
+    };
+  });
+}
+
+/**
+ * Splits a multi-shot scene into N contiguous 1-shot scenes, preserving each
+ * shot's ID, generated takes, continuity, transitions, and prompt overrides.
+ */
+export function splitSceneIntoShotScenes(
+  scene: Scene,
+  styleBible: StyleBible,
+  makeSceneId: () => string,
+  makeShotId: () => string,
+  availableAssets?: AssetRef[],
+): Scene[] {
+  const shots = scene.shots ?? [];
+  const n = shots.length;
+  if (n < 2) {
+    throw new Error('Scene must have at least 2 shots to split by shots.');
+  }
+
+  const b0 = roundToCentisec(Math.max(0, scene.startSec));
+  const bn = roundToCentisec(Math.max(b0 + 0.5 * n, scene.endSec));
+  const totalDur = roundToCentisec(bn - b0);
+  const canFitIn8sSlots = totalDur <= n * 8 + 0.001;
+
+  const rawDurations = shots.map((sh) => Math.max(0.5, sh.targetDurationSec || totalDur / n));
+  const rawSum = rawDurations.reduce((a, b) => a + b, 0);
+  const scale = Math.abs(rawSum - totalDur) > 0.05 ? totalDur / rawSum : 1;
+
+  const boundaries: number[] = [b0];
+  let rawCursor = b0;
+  for (let i = 0; i < n - 1; i++) {
+    rawCursor += rawDurations[i] * scale;
+    const candidate = roundToCentisec(rawCursor);
+    const prevStart = boundaries[i];
+    const remainingCount = n - 1 - i;
+    const minCut = roundToCentisec(
+      Math.max(prevStart + 0.5, canFitIn8sSlots ? bn - remainingCount * 8 : prevStart + 0.5),
+    );
+    const maxCut = roundToCentisec(
+      Math.min(canFitIn8sSlots ? prevStart + 8 : bn - remainingCount * 0.5, bn - remainingCount * 0.5),
+    );
+    const cut =
+      minCut <= maxCut
+        ? Math.min(maxCut, Math.max(minCut, candidate))
+        : Math.max(prevStart + 0.5, Math.min(bn - remainingCount * 0.5, candidate));
+    boundaries.push(roundToCentisec(cut));
+  }
+  boundaries.push(bn);
+
+  const baseTitle = scene.title.trim();
+
+  return shots.map((shot, i) => {
+    const trimmedOverride = shot.promptOverride?.trim();
+    const isFirst = i === 0;
+    const isLast = i === n - 1;
+    const transitionOut = isLast ? (scene.transitionOut ?? 'none') : 'none';
+    const transitionOutDurationSec =
+      isLast && transitionOut !== 'none' ? (scene.transitionOutDurationSec ?? 0) : 0;
+
+    const preservedShot: Shot = {
+      ...shot,
+      index: 0,
+      keyframeTakes: [...shot.keyframeTakes],
+      clipTakes: [...shot.clipTakes],
+      ...(trimmedOverride ? { promptOverride: undefined } : {}),
+    };
+
+    const nextScene: Scene = {
+      id: isFirst ? scene.id : makeSceneId(),
+      title: baseTitle ? `${baseTitle} (Part ${i + 1})` : `Part ${i + 1}`,
+      startSec: boundaries[i],
+      endSec: boundaries[i + 1],
+      lyrics: scene.lyrics,
+      description: trimmedOverride ? trimmedOverride : scene.description,
+      mood: scene.mood,
+      cameraMove: scene.cameraMove,
+      transitionIn: isFirst ? scene.transitionIn : 'cut',
+      transitionDurationSec: isFirst ? scene.transitionDurationSec : 0,
+      transitionOut,
+      transitionOutDurationSec,
+      tierOverride: scene.tierOverride,
+      assetIds: [...scene.assetIds],
+      continuityFromPrevious: isFirst
+        ? scene.continuityFromPrevious
+        : shot.continuityMode === 'last-frame',
+      shots: [preservedShot],
+    };
+
+    return {
+      ...nextScene,
+      shots: reconcileSceneShots(nextScene, styleBible, makeShotId, availableAssets),
     };
   });
 }

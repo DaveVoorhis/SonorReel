@@ -58,6 +58,7 @@ export function App() {
   const [showImportModal, setShowImportModal] = useState(false);
   const [showTranscribeModal, setShowTranscribeModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [isSplittingByShots, setIsSplittingByShots] = useState(false);
   const [toast, setToast] = useState<{ kind: 'error' | 'info'; message: string } | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -65,6 +66,7 @@ export function App() {
   activeProjectRef.current = activeProject;
   const selectedShotIdRef = useRef<string | null>(selectedShotId);
   selectedShotIdRef.current = selectedShotId;
+  const splittingByShotsRef = useRef(false);
   const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const pendingSavesRef = useRef(0);
   const flushDraftRef = useRef<(() => Promise<void>) | null>(null);
@@ -337,6 +339,43 @@ export function App() {
     setSelectedSceneId(newScene.id);
     void commitScenes(next);
   }, [activeProject, playheadSec, commitScenes, showInfo]);
+
+  const handleSplitSceneByShots = useCallback(
+    async (sceneId?: string) => {
+      if (splittingByShotsRef.current) return;
+      splittingByShotsRef.current = true;
+      setIsSplittingByShots(true);
+      try {
+        await flushPendingSaves();
+        const current = activeProjectRef.current;
+        const targetId = sceneId ?? selectedSceneId ?? current?.scenes[0]?.id;
+        const target = current?.scenes.find((s) => s.id === targetId);
+        if (!current || !target) return;
+        if (target.shots.length < 2) {
+          showInfo('Select a scene with 2 or more shots to split into 1-shot scenes.');
+          return;
+        }
+        await enqueueSave(async () => {
+          try {
+            const updated = await api.splitSceneByShots(current.id, target.id);
+            activeProjectRef.current = updated;
+            setActiveProject(updated);
+            setSelectedSceneId(target.id);
+            void refreshProjectsList();
+            showInfo(
+              `Split "${target.title || 'Scene'}" into ${target.shots.length} scenes (1 shot each).`,
+            );
+          } catch (err) {
+            showError(err);
+          }
+        });
+      } finally {
+        splittingByShotsRef.current = false;
+        setIsSplittingByShots(false);
+      }
+    },
+    [flushPendingSaves, selectedSceneId, enqueueSave, refreshProjectsList, showInfo, showError],
+  );
 
   // Keyboard shortcuts: Space (play/pause) and S (split at playhead)
   useEffect(() => {
@@ -655,6 +694,8 @@ export function App() {
             onCommitScenes={(scenes) => void commitScenes(scenes)}
             onAddScene={handleAddScene}
             onSplitAtPlayhead={handleSplitAtPlayhead}
+            onSplitByShots={() => void handleSplitSceneByShots()}
+            isSplittingByShots={isSplittingByShots}
             onDeleteScene={handleDeleteScene}
             onOpenImportLyrics={() => setShowImportModal(true)}
             onOpenTranscribe={() => setShowTranscribeModal(true)}
@@ -689,6 +730,8 @@ export function App() {
                   onSelectShot={setSelectedShotId}
                   onUpdateScene={handleUpdateSingleScene}
                   onEnhanceScene={handleEnhanceScene}
+                  onSplitByShots={() => void handleSplitSceneByShots(selectedScene.id)}
+                  isSplittingByShots={isSplittingByShots}
                   onGenerateKeyframe={(shotId) => {
                     setSelectedShotId(shotId);
                     void flushPendingSaves().then(() => {

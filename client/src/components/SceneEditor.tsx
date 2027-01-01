@@ -11,6 +11,7 @@ import {
   Maximize2,
   RefreshCw,
   Sparkles,
+  SquareSplitHorizontal,
   Wand2,
   X,
 } from 'lucide-react';
@@ -83,6 +84,8 @@ interface SceneEditorProps {
   onSelectShot: (shotId: string) => void;
   onUpdateScene: (scene: Scene) => void | Promise<void>;
   onEnhanceScene: (sceneId: string) => Promise<string | null>;
+  onSplitByShots: () => void;
+  isSplittingByShots?: boolean;
   onGenerateKeyframe: (shotId: string) => void;
   onGenerateClip: (shotId: string) => void;
   onSelectTake: (shotId: string, kind: 'keyframe' | 'clip', takeId: string) => void;
@@ -105,6 +108,8 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
   onSelectShot,
   onUpdateScene,
   onEnhanceScene,
+  onSplitByShots,
+  isSplittingByShots = false,
   onGenerateKeyframe,
   onGenerateClip,
   onSelectTake,
@@ -620,10 +625,28 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
 
       {/* Shots Strip */}
       <div className="flex flex-col gap-2.5">
-        <div className="flex items-center justify-between">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-            Planned Shots ({scene.shots.length})
-          </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              Planned Shots ({scene.shots.length})
+            </h3>
+            {scene.shots.length >= 2 && (
+              <button
+                type="button"
+                onClick={onSplitByShots}
+                disabled={isSplittingByShots}
+                title={`Split this scene into ${scene.shots.length} separate scenes (1 shot each), preserving existing takes`}
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+              >
+                {isSplittingByShots ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <SquareSplitHorizontal className="h-3 w-3" />
+                )}
+                Split into {scene.shots.length} Scenes
+              </button>
+            )}
+          </div>
           <span className="text-[11px] text-slate-500">
             Auto-split into Veo 4s / 6s / 8s segments matching scene length
           </span>
