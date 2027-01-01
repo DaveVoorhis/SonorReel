@@ -695,4 +695,158 @@ describe('SonorReel API end-to-end (Mock Studio)', () => {
     const res = await request(app).get('/api/ratelimit').expect(200);
     expect(res.body).toEqual({ cooldownUntilMs: 0, reason: '' });
   });
+
+  it('normalizes scene boundary transitions and assembles zero-drift MP4 with fade, dip-white, and wipe-right', async () => {
+    const tmpWav = path.join(tempDataDir, 'fade-track.wav');
+    await runFfmpeg([
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=12',
+      '-ac',
+      '2',
+      '-c:a',
+      'pcm_s16le',
+      '-y',
+      tmpWav,
+    ]);
+
+    const created = (
+      await request(app).post('/api/projects').send({ name: 'Fade Transitions Test' }).expect(201)
+    ).body as Project;
+    await request(app).post(`/api/projects/${created.id}/audio`).attach('audio', tmpWav).expect(200);
+
+    // Crossfade on Scene 1 -> cut (0s); transitionOut on non-last Scene 1 -> none (0s); fade-from-white on Scene 2 -> fade-white.
+    const normRes = await request(app)
+      .put(`/api/projects/${created.id}/scenes`)
+      .send({
+        scenes: [
+          {
+            id: 'sc-fade-1',
+            title: 'Opening',
+            startSec: 0,
+            endSec: 4,
+            lyrics: '',
+            description: 'First scene',
+            mood: 'Calm',
+            cameraMove: 'static',
+            transitionIn: 'crossfade',
+            transitionDurationSec: 0.6,
+            transitionOut: 'fade-to-white',
+            transitionOutDurationSec: 0.8,
+            tierOverride: null,
+            assetIds: [],
+            continuityFromPrevious: false,
+          },
+          {
+            id: 'sc-fade-2',
+            title: 'Middle',
+            startSec: 4,
+            endSec: 8,
+            lyrics: '',
+            description: 'Middle scene',
+            mood: 'Bright',
+            cameraMove: 'static',
+            transitionIn: 'fade-from-white',
+            transitionDurationSec: 0.8,
+            tierOverride: null,
+            assetIds: [],
+            continuityFromPrevious: false,
+          },
+          {
+            id: 'sc-fade-3',
+            title: 'Ending',
+            startSec: 8,
+            endSec: 12,
+            lyrics: '',
+            description: 'Final scene',
+            mood: 'Warm',
+            cameraMove: 'static',
+            transitionIn: 'cut',
+            transitionDurationSec: 0,
+            tierOverride: null,
+            assetIds: [],
+            continuityFromPrevious: false,
+          },
+        ],
+      })
+      .expect(200);
+    expect(normRes.body.scenes[0].transitionIn).toBe('cut');
+    expect(normRes.body.scenes[0].transitionDurationSec).toBe(0);
+    expect(normRes.body.scenes[0].transitionOut).toBe('none');
+    expect(normRes.body.scenes[0].transitionOutDurationSec).toBe(0);
+    expect(normRes.body.scenes[1].transitionIn).toBe('fade-white');
+    expect(normRes.body.scenes[1].transitionDurationSec).toBe(0.8);
+
+    // Save fade-from-black (S1), dip through white (S2), wipe-right + fade-to-black (S3).
+    const fadeRes = await request(app)
+      .put(`/api/projects/${created.id}/scenes`)
+      .send({
+        scenes: [
+          {
+            ...normRes.body.scenes[0],
+            transitionIn: 'fade-from-black',
+            transitionDurationSec: 1.0,
+          },
+          {
+            ...normRes.body.scenes[1],
+            transitionIn: 'fade-white',
+            transitionDurationSec: 0.8,
+          },
+          {
+            ...normRes.body.scenes[2],
+            transitionIn: 'wipe-right',
+            transitionDurationSec: 0.6,
+            transitionOut: 'fade-to-black',
+            transitionOutDurationSec: 1.0,
+          },
+        ],
+      })
+      .expect(200);
+    expect(fadeRes.body.scenes[0].transitionIn).toBe('fade-from-black');
+    expect(fadeRes.body.scenes[0].transitionDurationSec).toBe(1.0);
+    expect(fadeRes.body.scenes[0].transitionOut).toBe('none');
+    expect(fadeRes.body.scenes[1].transitionIn).toBe('fade-white');
+    expect(fadeRes.body.scenes[1].transitionDurationSec).toBe(0.8);
+    expect(fadeRes.body.scenes[1].transitionOut).toBe('none');
+    expect(fadeRes.body.scenes[2].transitionIn).toBe('wipe-right');
+    expect(fadeRes.body.scenes[2].transitionDurationSec).toBe(0.6);
+    expect(fadeRes.body.scenes[2].transitionOut).toBe('fade-to-black');
+    expect(fadeRes.body.scenes[2].transitionOutDurationSec).toBe(1.0);
+
+    const batchRes = (
+      await request(app)
+        .post(`/api/projects/${created.id}/generate-all`)
+        .send({ kind: 'clips', onlyMissing: true })
+        .expect(202)
+    ).body as { jobs: Job[]; count: number };
+    const clipDone = await waitForJobs(
+      created.id,
+      batchRes.jobs.map((j) => j.id),
+      90_000,
+    );
+    for (const j of clipDone) expect(j.status, j.error).toBe('completed');
+
+    const assembleRes = await request(app)
+      .post(`/api/projects/${created.id}/assemble`)
+      .send({
+        resolution: '720p',
+        fps: 24,
+        burnLyrics: false,
+        includeTransitions: true,
+      })
+      .expect(202);
+    const [asmDone] = await waitForJobs(created.id, [assembleRes.body.id], 90_000);
+    expect(asmDone.status, asmDone.error).toBe('completed');
+
+    const fresh = (await request(app).get(`/api/projects/${created.id}`).expect(200)).body as Project;
+    expect(fresh.renders).toHaveLength(1);
+    const renderPath = resolveMediaFile(created.id, 'renders', fresh.renders[0].filename);
+    const finalProbe = await probeMedia(renderPath);
+    expect(finalProbe.hasVideo).toBe(true);
+    expect(finalProbe.hasAudio).toBe(true);
+    expect(finalProbe.videoCodec).toBe('h264');
+    expect(finalProbe.audioCodec).toBe('aac');
+    expect(Math.abs(finalProbe.durationSec - 12.0)).toBeLessThanOrEqual(0.25);
+  }, 120_000);
 });

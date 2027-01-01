@@ -7,18 +7,84 @@ import type {
   Project,
   RenderRecord,
   Scene,
+  TransitionOutType,
   TransitionType,
 } from '@sonorreel/shared';
 import { resolveMediaFile } from '../storage/projectStore.js';
 import { probeMedia, runFfmpeg } from '../utils/ffmpeg.js';
 import { dimensionsFor, renderLyricOverlayPng } from '../utils/svgRender.js';
 
-const XFADE_MAP: Record<Exclude<TransitionType, 'cut'>, string> = {
+type XfadeTransitionType =
+  | 'crossfade'
+  | 'fade-black'
+  | 'fade-white'
+  | 'wipe-left'
+  | 'wipe-right'
+  | 'dissolve';
+
+const XFADE_MAP: Record<XfadeTransitionType, string> = {
   crossfade: 'fade',
   'fade-black': 'fadeblack',
+  'fade-white': 'fadewhite',
   'wipe-left': 'wipeleft',
+  'wipe-right': 'wiperight',
   dissolve: 'dissolve',
 };
+
+function isXfadeTransition(t: TransitionType): t is XfadeTransitionType {
+  return (
+    t === 'crossfade' ||
+    t === 'fade-black' ||
+    t === 'fade-white' ||
+    t === 'wipe-left' ||
+    t === 'wipe-right' ||
+    t === 'dissolve'
+  );
+}
+
+export function buildClipFadeFilters(opts: {
+  targetDurationSec: number;
+  fps: number;
+  includeTransitions: boolean;
+  transitionIn: TransitionType;
+  transitionDurationSec: number;
+  transitionOut?: TransitionOutType;
+  transitionOutDurationSec?: number;
+}): string[] {
+  if (!opts.includeTransitions) return [];
+
+  const filters: string[] = [];
+  const hasFadeIn =
+    (opts.transitionIn === 'fade-from-black' || opts.transitionIn === 'fade-from-white') &&
+    opts.transitionDurationSec > 0;
+  const outType = opts.transitionOut ?? 'none';
+  const outDurRaw = opts.transitionOutDurationSec ?? 0;
+  const hasFadeOut =
+    (outType === 'fade-to-black' || outType === 'fade-to-white') && outDurRaw > 0;
+
+  const maxShare = hasFadeIn && hasFadeOut ? 0.45 : 0.85;
+
+  if (hasFadeIn) {
+    const d = Math.min(opts.transitionDurationSec, opts.targetDurationSec * maxShare);
+    if (d > 0.01) {
+      const color = opts.transitionIn === 'fade-from-white' ? 'white' : 'black';
+      filters.push(`fade=t=in:st=0:d=${d.toFixed(4)}:color=${color}`);
+    }
+  }
+
+  if (hasFadeOut) {
+    const d = Math.min(outDurRaw, opts.targetDurationSec * maxShare);
+    if (d > 0.01) {
+      const st = Math.max(0, opts.targetDurationSec - d);
+      // Reach pure black/white on the last visible frame at Dk - 1/fps.
+      const effectiveD = Math.max(0.04, d - 1 / Math.max(1, opts.fps));
+      const color = outType === 'fade-to-white' ? 'white' : 'black';
+      filters.push(`fade=t=out:st=${st.toFixed(4)}:d=${effectiveD.toFixed(4)}:color=${color}`);
+    }
+  }
+
+  return filters;
+}
 
 export async function extractLastFrame(clipPath: string, outPngPath: string): Promise<void> {
   try {
@@ -47,6 +113,8 @@ interface TimelineItem {
   scene: Scene;
   transitionIn: TransitionType;
   transitionDurationSec: number;
+  transitionOut: TransitionOutType;
+  transitionOutDurationSec: number;
 }
 
 export async function assembleProjectVideo(
@@ -73,6 +141,7 @@ export async function assembleProjectVideo(
 
   for (let sIdx = 0; sIdx < orderedScenes.length; sIdx++) {
     const scene = orderedScenes[sIdx];
+    const scenePlayable: Array<{ clipPath: string; targetDurationSec: number }> = [];
     for (let shIdx = 0; shIdx < scene.shots.length; shIdx++) {
       const shot = scene.shots[shIdx];
       const activeTake = shot.clipTakes.find((t) => t.id === shot.activeClipTakeId);
@@ -85,12 +154,53 @@ export async function assembleProjectVideo(
         missing.push(`${scene.title} · Shot ${shIdx + 1} (file missing)`);
         continue;
       }
-      items.push({
+      scenePlayable.push({
         clipPath,
         targetDurationSec: Math.max(0.5, shot.targetDurationSec),
+      });
+    }
+    const isFirstScene = sIdx === 0;
+    const isLastScene = sIdx === orderedScenes.length - 1;
+    let sceneTransitionIn: TransitionType;
+    let sceneTransitionDurationSec: number;
+    if (isFirstScene) {
+      const firstAllowed =
+        scene.transitionIn === 'cut' ||
+        scene.transitionIn === 'fade-from-black' ||
+        scene.transitionIn === 'fade-from-white';
+      sceneTransitionIn = firstAllowed ? scene.transitionIn : 'cut';
+      sceneTransitionDurationSec =
+        sceneTransitionIn === 'cut' ? 0 : scene.transitionDurationSec;
+    } else {
+      sceneTransitionIn =
+        scene.transitionIn === 'fade-from-black'
+          ? 'fade-black'
+          : scene.transitionIn === 'fade-from-white'
+            ? 'fade-white'
+            : scene.transitionIn;
+      sceneTransitionDurationSec =
+        sceneTransitionIn === 'cut' ? 0 : scene.transitionDurationSec;
+    }
+    const sceneTransitionOut: TransitionOutType = isLastScene
+      ? (scene.transitionOut ?? 'none')
+      : 'none';
+    const sceneTransitionOutDurationSec =
+      isLastScene && sceneTransitionOut !== 'none'
+        ? (scene.transitionOutDurationSec ?? 0)
+        : 0;
+
+    for (let i = 0; i < scenePlayable.length; i++) {
+      const playable = scenePlayable[i];
+      const isFirstInScene = i === 0;
+      const isLastInScene = i === scenePlayable.length - 1;
+      items.push({
+        clipPath: playable.clipPath,
+        targetDurationSec: playable.targetDurationSec,
         scene,
-        transitionIn: shIdx === 0 ? scene.transitionIn : 'cut',
-        transitionDurationSec: shIdx === 0 ? scene.transitionDurationSec : 0,
+        transitionIn: isFirstInScene ? sceneTransitionIn : 'cut',
+        transitionDurationSec: isFirstInScene ? sceneTransitionDurationSec : 0,
+        transitionOut: isLastInScene ? sceneTransitionOut : 'none',
+        transitionOutDurationSec: isLastInScene ? sceneTransitionOutDurationSec : 0,
       });
     }
   }
@@ -122,7 +232,11 @@ export async function assembleProjectVideo(
     const transitionAfter: number[] = new Array(items.length).fill(0);
     for (let k = 0; k < items.length - 1; k++) {
       const nextItem = items[k + 1];
-      if (!options.includeTransitions || nextItem.transitionIn === 'cut' || nextItem.transitionDurationSec <= 0) {
+      if (
+        !options.includeTransitions ||
+        !isXfadeTransition(nextItem.transitionIn) ||
+        nextItem.transitionDurationSec <= 0
+      ) {
         transitionAfter[k] = 0;
       } else {
         transitionAfter[k] = Math.round(
@@ -157,7 +271,20 @@ export async function assembleProjectVideo(
         const padSec = Lk - Sk + 0.15;
         chain.push(`tpad=stop_mode=clone:stop_duration=${padSec.toFixed(3)}`);
       }
-      chain.push(`trim=start=0:duration=${Lk.toFixed(4)}`, 'setpts=PTS-STARTPTS', 'settb=AVTB');
+      chain.push(
+        `trim=start=0:duration=${Lk.toFixed(4)}`,
+        'setpts=PTS-STARTPTS',
+        ...buildClipFadeFilters({
+          targetDurationSec: Dk,
+          fps,
+          includeTransitions: options.includeTransitions,
+          transitionIn: items[k].transitionIn,
+          transitionDurationSec: items[k].transitionDurationSec,
+          transitionOut: items[k].transitionOut,
+          transitionOutDurationSec: items[k].transitionOutDurationSec,
+        }),
+        'settb=AVTB',
+      );
       filterParts.push(`[${k}:v]${chain.join(',')}[v${k}]`);
     }
 
@@ -169,7 +296,7 @@ export async function assembleProjectVideo(
       const dk = transitionAfter[k - 1];
       const outLabel = `m${k}`;
       if (dk > 0) {
-        const tType = items[k].transitionIn as Exclude<TransitionType, 'cut'>;
+        const tType = items[k].transitionIn as XfadeTransitionType;
         const xfadeType = XFADE_MAP[tType] ?? 'fade';
         filterParts.push(
           `[${acc}][v${k}]xfade=transition=${xfadeType}:duration=${dk.toFixed(4)}:offset=${cursor.toFixed(4)},settb=AVTB[${outLabel}]`,

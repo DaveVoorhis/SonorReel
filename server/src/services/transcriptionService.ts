@@ -17,6 +17,7 @@ import {
   type TranscribedLine,
   type TranscriptionRequest,
   type TranscriptionResult,
+  type TransitionOutType,
   type TransitionType,
 } from '@sonorreel/shared';
 import { resolveMediaFile } from '../storage/projectStore.js';
@@ -41,12 +42,26 @@ const VALID_CAMERA_MOVES: Set<CameraMove> = new Set([
   'aerial-crane',
 ]);
 
-const VALID_TRANSITIONS: Set<TransitionType> = new Set([
+const FIRST_SCENE_TRANSITIONS: Set<TransitionType> = new Set([
+  'cut',
+  'fade-from-black',
+  'fade-from-white',
+]);
+
+const BETWEEN_SCENE_TRANSITIONS: Set<TransitionType> = new Set([
   'cut',
   'crossfade',
   'fade-black',
+  'fade-white',
   'wipe-left',
+  'wipe-right',
   'dissolve',
+]);
+
+const VALID_TRANSITIONS_OUT: Set<TransitionOutType> = new Set([
+  'none',
+  'fade-to-black',
+  'fade-to-white',
 ]);
 
 const PACING_BOUNDS: Record<ScenePacing, { minSec: number; maxSec: number; label: string }> = {
@@ -166,6 +181,8 @@ export function normalizeGeminiTranscription(
       cameraMove?: unknown;
       transitionIn?: unknown;
       transitionDurationSec?: unknown;
+      transitionOut?: unknown;
+      transitionOutDurationSec?: unknown;
     }>;
   };
 
@@ -232,19 +249,45 @@ export function normalizeGeminiTranscription(
       const cameraMove: CameraMove = VALID_CAMERA_MOVES.has(camRaw) ? camRaw : 'slow-push-in';
 
       const transRaw = String(s.transitionIn ?? (isFirst ? 'cut' : 'crossfade')) as TransitionType;
-      const transitionIn: TransitionType = isFirst
-        ? 'cut'
-        : VALID_TRANSITIONS.has(transRaw)
-          ? transRaw
-          : 'crossfade';
+      let transitionIn: TransitionType;
+      if (isFirst) {
+        transitionIn = FIRST_SCENE_TRANSITIONS.has(transRaw) ? transRaw : 'cut';
+      } else if (transRaw === 'fade-from-black') {
+        transitionIn = 'fade-black';
+      } else if (transRaw === 'fade-from-white') {
+        transitionIn = 'fade-white';
+      } else if (BETWEEN_SCENE_TRANSITIONS.has(transRaw)) {
+        transitionIn = transRaw;
+      } else {
+        transitionIn = 'crossfade';
+      }
 
       const rawTransDur = Number(s.transitionDurationSec);
+      const isFadeTrans =
+        transitionIn === 'fade-from-black' ||
+        transitionIn === 'fade-from-white' ||
+        transitionIn === 'fade-black' ||
+        transitionIn === 'fade-white';
       const transitionDurationSec =
         transitionIn === 'cut'
           ? 0
           : Number.isFinite(rawTransDur)
-            ? roundSec(Math.max(0.2, Math.min(2, rawTransDur)))
-            : 0.6;
+            ? roundSec(Math.max(0.2, Math.min(5, rawTransDur)))
+            : isFadeTrans
+              ? 1
+              : 0.6;
+
+      const transOutRaw = String(s.transitionOut ?? 'none') as TransitionOutType;
+      const transitionOut: TransitionOutType = VALID_TRANSITIONS_OUT.has(transOutRaw)
+        ? transOutRaw
+        : 'none';
+      const rawTransOutDur = Number(s.transitionOutDurationSec);
+      const transitionOutDurationSec =
+        transitionOut === 'none'
+          ? 0
+          : Number.isFinite(rawTransOutDur)
+            ? roundSec(Math.max(0.2, Math.min(5, rawTransOutDur)))
+            : 1;
 
       normalizedScenes.push({
         id: makeId(),
@@ -260,6 +303,8 @@ export function normalizeGeminiTranscription(
         cameraMove,
         transitionIn,
         transitionDurationSec,
+        transitionOut,
+        transitionOutDurationSec,
         tierOverride: null,
         assetIds: [],
         continuityFromPrevious: false,
@@ -272,6 +317,10 @@ export function normalizeGeminiTranscription(
       normalizedScenes[normalizedScenes.length - 1].endSec = safeDuration;
       for (let i = 1; i < normalizedScenes.length; i++) {
         normalizedScenes[i].startSec = normalizedScenes[i - 1].endSec;
+      }
+      for (let i = 0; i < normalizedScenes.length - 1; i++) {
+        normalizedScenes[i].transitionOut = 'none';
+        normalizedScenes[i].transitionOutDurationSec = 0;
       }
     }
   }
@@ -650,8 +699,10 @@ async function transcribeWithGeminiAudio(opts: {
     "description": string,
     "mood": string,
     "cameraMove": "${[...VALID_CAMERA_MOVES].join('|')}",
-    "transitionIn": "${[...VALID_TRANSITIONS].join('|')}",
-    "transitionDurationSec": number
+    "transitionIn": "${[...FIRST_SCENE_TRANSITIONS].join('|')} (first scene) or ${[...BETWEEN_SCENE_TRANSITIONS].join('|')} (scenes 2+)",
+    "transitionDurationSec": number,
+    "transitionOut": "${[...VALID_TRANSITIONS_OUT].join('|')} (last scene only, otherwise none)",
+    "transitionOutDurationSec": number
   }]
 }`,
     ].join('\n');

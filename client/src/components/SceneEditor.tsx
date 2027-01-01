@@ -27,6 +27,7 @@ import {
   type ProviderId,
   type Scene,
   type Shot,
+  type TransitionOutType,
   type TransitionType,
   type VeoTier,
 } from '@sonorreel/shared';
@@ -45,12 +46,26 @@ const CAMERA_OPTIONS: Array<{ value: CameraMove; label: string }> = [
   { value: 'aerial-crane', label: 'Aerial Crane' },
 ];
 
-const TRANSITION_OPTIONS: Array<{ value: TransitionType; label: string }> = [
+const TRANSITION_IN_OPTIONS: Array<{ value: TransitionType; label: string }> = [
+  { value: 'cut', label: 'Hard Cut' },
+  { value: 'fade-from-black', label: 'Fade from Black' },
+  { value: 'fade-from-white', label: 'Fade from White' },
+];
+
+const TRANSITION_BETWEEN_OPTIONS: Array<{ value: TransitionType; label: string }> = [
   { value: 'cut', label: 'Hard Cut' },
   { value: 'crossfade', label: 'Crossfade' },
-  { value: 'fade-black', label: 'Fade to Black' },
+  { value: 'fade-black', label: 'Dip through Black' },
+  { value: 'fade-white', label: 'Dip through White' },
   { value: 'wipe-left', label: 'Wipe Left' },
+  { value: 'wipe-right', label: 'Wipe Right' },
   { value: 'dissolve', label: 'Dissolve' },
+];
+
+const TRANSITION_OUT_OPTIONS: Array<{ value: TransitionOutType; label: string }> = [
+  { value: 'none', label: 'None' },
+  { value: 'fade-to-black', label: 'Fade to Black' },
+  { value: 'fade-to-white', label: 'Fade to White' },
 ];
 
 interface SceneEditorProps {
@@ -374,89 +389,177 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
       </div>
 
       {/* Controls row */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <label className="flex flex-col gap-1">
-          <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Mood / Lighting</span>
-          <input
-            type="text"
-            value={draft.mood}
-            onChange={(e) => updateDraftField('mood', e.target.value)}
-            onBlur={() => commitFieldIfDirty('mood')}
-            placeholder="e.g. cyan rain noir"
-            className="rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
-          />
-        </label>
+      <div className="flex flex-col gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <label className="flex flex-col gap-1">
+            <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Mood / Lighting</span>
+            <input
+              type="text"
+              value={draft.mood}
+              onChange={(e) => updateDraftField('mood', e.target.value)}
+              onBlur={() => commitFieldIfDirty('mood')}
+              placeholder="e.g. cyan rain noir"
+              className="rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
+            />
+          </label>
 
-        <label className="flex flex-col gap-1">
-          <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Camera Move</span>
-          <select
-            value={draft.cameraMove}
-            onChange={(e) => void commit({ ...draftRef.current, cameraMove: e.target.value as CameraMove })}
-            className="rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
-          >
-            {CAMERA_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="flex flex-col gap-1">
-          <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Transition In</span>
-          <div className="flex gap-1.5">
+          <label className="flex flex-col gap-1">
+            <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Camera Move</span>
             <select
-              value={draft.transitionIn}
-              onChange={(e) => {
-                const t = e.target.value as TransitionType;
-                void commit({
-                  ...draftRef.current,
-                  transitionIn: t,
-                  transitionDurationSec: t === 'cut' ? 0 : draftRef.current.transitionDurationSec || 0.6,
-                });
-              }}
-              className="min-w-0 flex-1 rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
+              value={draft.cameraMove}
+              onChange={(e) => void commit({ ...draftRef.current, cameraMove: e.target.value as CameraMove })}
+              className="rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
             >
-              {TRANSITION_OPTIONS.map((o) => (
+              {CAMERA_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}
                 </option>
               ))}
             </select>
-            {draft.transitionIn !== 'cut' && (
-              <input
-                type="number"
-                min={0.2}
-                max={2}
-                step={0.1}
-                value={draft.transitionDurationSec}
-                onChange={(e) => updateDraftField('transitionDurationSec', Number(e.target.value))}
-                onBlur={() => commitFieldIfDirty('transitionDurationSec')}
-                title="Transition duration (seconds)"
-                className="w-12 rounded-lg border border-[#2a3040] bg-[#0b0d12] px-1.5 py-1.5 text-center text-xs font-mono-time text-slate-100 outline-none"
-              />
-            )}
-          </div>
-        </label>
+          </label>
 
-        <label className="flex flex-col gap-1">
-          <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Model Tier</span>
-          <select
-            value={draft.tierOverride ?? ''}
-            onChange={(e) =>
-              void commit({
-                ...draftRef.current,
-                tierOverride: e.target.value ? (e.target.value as VeoTier) : null,
-              })
-            }
-            className="rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
-          >
-            <option value="">Default ({project.styleBible.defaultTier})</option>
-            <option value="lite">Veo 3.1 Lite</option>
-            <option value="fast">Veo 3.1 Fast</option>
-            <option value="standard">Veo 3.1 Standard</option>
-          </select>
-        </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Model Tier</span>
+            <select
+              value={draft.tierOverride ?? ''}
+              onChange={(e) =>
+                void commit({
+                  ...draftRef.current,
+                  tierOverride: e.target.value ? (e.target.value as VeoTier) : null,
+                })
+              }
+              className="rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
+            >
+              <option value="">Default ({project.styleBible.defaultTier})</option>
+              <option value="lite">Veo 3.1 Lite</option>
+              <option value="fast">Veo 3.1 Fast</option>
+              <option value="standard">Veo 3.1 Standard</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {(() => {
+            const isFirstScene = sceneIndex === 0;
+            const isLastScene = sceneIndex === project.scenes.length - 1;
+            const transitionOptions = isFirstScene
+              ? TRANSITION_IN_OPTIONS
+              : TRANSITION_BETWEEN_OPTIONS;
+            const displayedTransitionIn: TransitionType = isFirstScene
+              ? TRANSITION_IN_OPTIONS.some((o) => o.value === draft.transitionIn)
+                ? draft.transitionIn
+                : 'cut'
+              : draft.transitionIn === 'fade-from-black'
+                ? 'fade-black'
+                : draft.transitionIn === 'fade-from-white'
+                  ? 'fade-white'
+                  : TRANSITION_BETWEEN_OPTIONS.some((o) => o.value === draft.transitionIn)
+                    ? draft.transitionIn
+                    : 'crossfade';
+            const transitionOut: TransitionOutType = draft.transitionOut ?? 'none';
+
+            return (
+              <>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                    {isFirstScene ? 'Transition In' : 'Transition'}
+                  </span>
+                  <div className="flex gap-1.5">
+                    <select
+                      value={displayedTransitionIn}
+                      onChange={(e) => {
+                        const t = e.target.value as TransitionType;
+                        const isFade =
+                          t === 'fade-from-black' ||
+                          t === 'fade-from-white' ||
+                          t === 'fade-black' ||
+                          t === 'fade-white';
+                        void commit({
+                          ...draftRef.current,
+                          transitionIn: t,
+                          transitionDurationSec:
+                            t === 'cut'
+                              ? 0
+                              : draftRef.current.transitionDurationSec || (isFade ? 1.0 : 0.6),
+                        });
+                      }}
+                      className="min-w-0 flex-1 rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
+                    >
+                      {transitionOptions.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                    {displayedTransitionIn !== 'cut' && (
+                      <input
+                        type="number"
+                        min={0.2}
+                        max={5}
+                        step={0.1}
+                        value={draft.transitionDurationSec}
+                        onChange={(e) => updateDraftField('transitionDurationSec', Number(e.target.value))}
+                        onBlur={() => commitFieldIfDirty('transitionDurationSec')}
+                        title={
+                          isFirstScene
+                            ? 'Transition in duration (seconds)'
+                            : 'Transition duration (seconds)'
+                        }
+                        className="w-16 rounded-lg border border-[#2a3040] bg-[#0b0d12] px-1.5 py-1.5 text-center text-xs font-mono-time text-slate-100 outline-none"
+                      />
+                    )}
+                  </div>
+                </label>
+
+                {isLastScene && (
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                      Transition Out
+                    </span>
+                    <div className="flex gap-1.5">
+                      <select
+                        value={transitionOut}
+                        onChange={(e) => {
+                          const t = e.target.value as TransitionOutType;
+                          void commit({
+                            ...draftRef.current,
+                            transitionOut: t,
+                            transitionOutDurationSec:
+                              t === 'none'
+                                ? 0
+                                : draftRef.current.transitionOutDurationSec || 1.0,
+                          });
+                        }}
+                        className="min-w-0 flex-1 rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
+                      >
+                        {TRANSITION_OUT_OPTIONS.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                      {transitionOut !== 'none' && (
+                        <input
+                          type="number"
+                          min={0.2}
+                          max={5}
+                          step={0.1}
+                          value={draft.transitionOutDurationSec ?? 1.0}
+                          onChange={(e) =>
+                            updateDraftField('transitionOutDurationSec', Number(e.target.value))
+                          }
+                          onBlur={() => commitFieldIfDirty('transitionOutDurationSec')}
+                          title="Transition out duration (seconds)"
+                          className="w-16 rounded-lg border border-[#2a3040] bg-[#0b0d12] px-1.5 py-1.5 text-center text-xs font-mono-time text-slate-100 outline-none"
+                        />
+                      )}
+                    </div>
+                  </label>
+                )}
+              </>
+            );
+          })()}
+        </div>
       </div>
 
       {/* Reference Assets + Continuity */}

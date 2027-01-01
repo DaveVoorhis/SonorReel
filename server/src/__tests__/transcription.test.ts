@@ -123,6 +123,67 @@ describe('transcriptionService parsers', () => {
     expect(res.scenes[1].transitionIn).toBe('wipe-left');
     expect(res.scenes[1].transitionDurationSec).toBe(0.7);
   });
+
+  it('preserves fade-from-black/white on scene 1, maps middle fades to dips, and keeps transitionOut on last scene only', () => {
+    let i = 0;
+    const raw = JSON.stringify({
+      lines: [],
+      scenes: [
+        {
+          title: 'Fade Opening',
+          startSec: 0,
+          endSec: 4,
+          lyrics: '',
+          description: 'Opens from black',
+          mood: 'Moody',
+          cameraMove: 'static',
+          transitionIn: 'fade-from-black',
+          transitionDurationSec: 1.2,
+          transitionOut: 'fade-to-white',
+          transitionOutDurationSec: 0.9,
+        },
+        {
+          title: 'Middle Scene',
+          startSec: 4,
+          endSec: 8,
+          lyrics: '',
+          description: 'Dip through white',
+          mood: 'Bright',
+          cameraMove: 'tracking',
+          transitionIn: 'fade-from-white',
+          transitionDurationSec: 0.8,
+          transitionOut: 'fade-to-white',
+          transitionOutDurationSec: 0.7,
+        },
+        {
+          title: 'Fade Finale',
+          startSec: 8,
+          endSec: 12,
+          lyrics: '',
+          description: 'Wipes right then closes to black',
+          mood: 'Calm',
+          cameraMove: 'slow-pull-out',
+          transitionIn: 'wipe-right',
+          transitionDurationSec: 0.6,
+          transitionOut: 'fade-to-black',
+          transitionOutDurationSec: 9,
+        },
+      ],
+    });
+    const res = normalizeGeminiTranscription(raw, 12, () => `sc-${++i}`);
+    expect(res.scenes[0].transitionIn).toBe('fade-from-black');
+    expect(res.scenes[0].transitionDurationSec).toBe(1.2);
+    expect(res.scenes[0].transitionOut).toBe('none');
+    expect(res.scenes[0].transitionOutDurationSec).toBe(0);
+    expect(res.scenes[1].transitionIn).toBe('fade-white');
+    expect(res.scenes[1].transitionDurationSec).toBe(0.8);
+    expect(res.scenes[1].transitionOut).toBe('none');
+    expect(res.scenes[1].transitionOutDurationSec).toBe(0);
+    expect(res.scenes[2].transitionIn).toBe('wipe-right');
+    expect(res.scenes[2].transitionDurationSec).toBe(0.6);
+    expect(res.scenes[2].transitionOut).toBe('fade-to-black');
+    expect(res.scenes[2].transitionOutDurationSec).toBe(5);
+  });
 });
 
 describe('whisperModelService streaming downloader', () => {

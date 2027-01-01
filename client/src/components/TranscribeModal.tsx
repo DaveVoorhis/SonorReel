@@ -439,7 +439,12 @@ export const TranscribeModal: React.FC<TranscribeModalProps> = ({
                           />
                         </div>
                         <span className="text-[10px] font-mono-time text-slate-500">
-                          {scene.cameraMove} · {scene.transitionIn}
+                          {scene.cameraMove} · {idx === 0 ? 'in' : 'trans'}: {scene.transitionIn}
+                          {idx === editedScenes.length - 1 &&
+                          scene.transitionOut &&
+                          scene.transitionOut !== 'none'
+                            ? ` · out: ${scene.transitionOut}`
+                            : ''}
                         </span>
                       </div>
 

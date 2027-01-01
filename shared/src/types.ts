@@ -2,7 +2,17 @@ export type ProviderId = 'mock' | 'veo-gemini' | 'veo-vertex';
 export type VeoTier = 'lite' | 'fast' | 'standard';
 export type Resolution = '720p' | '1080p' | '4k';
 export type AspectRatio = '16:9' | '9:16';
-export type TransitionType = 'cut' | 'crossfade' | 'fade-black' | 'wipe-left' | 'dissolve';
+export type TransitionType =
+  | 'cut'
+  | 'crossfade'
+  | 'fade-black'
+  | 'fade-white'
+  | 'fade-from-black'
+  | 'fade-from-white'
+  | 'wipe-left'
+  | 'wipe-right'
+  | 'dissolve';
+export type TransitionOutType = 'none' | 'fade-to-black' | 'fade-to-white';
 export type ContinuityMode = 'independent' | 'last-frame';
 export type CameraMove =
   | 'static'
@@ -82,6 +92,8 @@ export interface Scene {
   cameraMove: CameraMove;
   transitionIn: TransitionType;
   transitionDurationSec: number;
+  transitionOut?: TransitionOutType;
+  transitionOutDurationSec?: number;
   tierOverride?: VeoTier | null;
   assetIds: string[];
   continuityFromPrevious: boolean;

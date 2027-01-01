@@ -265,8 +265,20 @@ const SceneSchema = z.object({
     'handheld',
     'aerial-crane',
   ]),
-  transitionIn: z.enum(['cut', 'crossfade', 'fade-black', 'wipe-left', 'dissolve']),
-  transitionDurationSec: z.number().min(0).max(3),
+  transitionIn: z.enum([
+    'cut',
+    'crossfade',
+    'fade-black',
+    'fade-white',
+    'fade-from-black',
+    'fade-from-white',
+    'wipe-left',
+    'wipe-right',
+    'dissolve',
+  ]),
+  transitionDurationSec: z.number().min(0).max(5),
+  transitionOut: z.enum(['none', 'fade-to-black', 'fade-to-white']).optional(),
+  transitionOutDurationSec: z.number().min(0).max(5).optional(),
   tierOverride: z.enum(['lite', 'fast', 'standard']).nullable().optional(),
   assetIds: z.array(z.string()),
   continuityFromPrevious: z.boolean(),
@@ -466,6 +478,8 @@ export function createApp(): express.Express {
             cameraMove: idx % 2 === 0 ? 'slow-push-in' : 'tracking',
             transitionIn: idx === 0 ? 'cut' : 'crossfade',
             transitionDurationSec: idx === 0 ? 0 : 0.6,
+            transitionOut: 'none',
+            transitionOutDurationSec: 0,
             tierOverride: null,
             assetIds: [],
             continuityFromPrevious: false,
@@ -1011,25 +1025,51 @@ export function createApp(): express.Express {
     const existingById = new Map(project.scenes.map((s) => [s.id, s]));
     const availableAssets = mergeAvailableAssets(project.assets, listSharedAssets());
 
-    project.scenes = [...parsed.data.scenes]
-      .sort((a, b) => a.startSec - b.startSec)
-      .map((raw): Scene => {
-        const existing = existingById.get(raw.id);
-        const startSec = Math.round(Math.max(0, raw.startSec) * 100) / 100;
-        const endSec = Math.round(Math.max(startSec + 0.5, raw.endSec) * 100) / 100;
-        const merged: Scene = {
-          ...raw,
-          startSec,
-          endSec,
-          assetIds: normalizeSceneAssetIds(raw.assetIds, availableAssets),
-          tierOverride: raw.tierOverride ?? null,
-          shots: existing ? existing.shots : (raw.shots ?? []),
-        };
-        return {
-          ...merged,
-          shots: reconcileSceneShots(merged, project.styleBible, () => nanoid(8), availableAssets),
-        };
-      });
+    const sortedScenes = [...parsed.data.scenes].sort((a, b) => a.startSec - b.startSec);
+    const lastIdx = sortedScenes.length - 1;
+
+    project.scenes = sortedScenes.map((raw, idx): Scene => {
+      const existing = existingById.get(raw.id);
+      const startSec = Math.round(Math.max(0, raw.startSec) * 100) / 100;
+      const endSec = Math.round(Math.max(startSec + 0.5, raw.endSec) * 100) / 100;
+      let transitionIn: Scene['transitionIn'];
+      if (idx === 0) {
+        const firstAllowed =
+          raw.transitionIn === 'cut' ||
+          raw.transitionIn === 'fade-from-black' ||
+          raw.transitionIn === 'fade-from-white';
+        transitionIn = firstAllowed ? raw.transitionIn : 'cut';
+      } else if (raw.transitionIn === 'fade-from-black') {
+        transitionIn = 'fade-black';
+      } else if (raw.transitionIn === 'fade-from-white') {
+        transitionIn = 'fade-white';
+      } else {
+        transitionIn = raw.transitionIn;
+      }
+      const transitionDurationSec =
+        transitionIn === 'cut' ? 0 : Math.round(Math.max(0, raw.transitionDurationSec) * 100) / 100;
+      const transitionOut = idx === lastIdx ? (raw.transitionOut ?? 'none') : 'none';
+      const transitionOutDurationSec =
+        transitionOut === 'none'
+          ? 0
+          : Math.round(Math.max(0, raw.transitionOutDurationSec ?? 1) * 100) / 100;
+      const merged: Scene = {
+        ...raw,
+        startSec,
+        endSec,
+        transitionIn,
+        transitionDurationSec,
+        transitionOut,
+        transitionOutDurationSec,
+        assetIds: normalizeSceneAssetIds(raw.assetIds, availableAssets),
+        tierOverride: raw.tierOverride ?? null,
+        shots: existing ? existing.shots : (raw.shots ?? []),
+      };
+      return {
+        ...merged,
+        shots: reconcileSceneShots(merged, project.styleBible, () => nanoid(8), availableAssets),
+      };
+    });
     const saved = saveProject(project);
     jobManager.notifyProjectUpdated(saved);
     res.json(saved);

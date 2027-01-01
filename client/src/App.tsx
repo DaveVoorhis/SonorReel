@@ -321,10 +321,17 @@ export function App() {
       endSec: target.endSec,
       transitionIn: 'crossfade',
       transitionDurationSec: 0.5,
+      transitionOut: target.transitionOut ?? 'none',
+      transitionOutDurationSec: target.transitionOutDurationSec ?? 0,
       shots: [],
     };
     const next = [...activeProject.scenes];
-    next[idx] = { ...target, endSec: cut };
+    next[idx] = {
+      ...target,
+      endSec: cut,
+      transitionOut: 'none',
+      transitionOutDurationSec: 0,
+    };
     next.splice(idx + 1, 0, newScene);
     setSelectedSceneId(newScene.id);
     void commitScenes(next);
@@ -398,13 +405,20 @@ export function App() {
       cameraMove: 'slow-push-in',
       transitionIn: activeProject.scenes.length === 0 ? 'cut' : 'crossfade',
       transitionDurationSec: activeProject.scenes.length === 0 ? 0 : 0.6,
+      transitionOut: 'none',
+      transitionOutDurationSec: 0,
       tierOverride: null,
       assetIds: [],
       continuityFromPrevious: false,
       shots: [],
     };
     setSelectedSceneId(nextScene.id);
-    void commitScenes([...activeProject.scenes, nextScene]);
+    const updatedScenes = activeProject.scenes.map((s, idx) =>
+      idx === activeProject.scenes.length - 1
+        ? { ...s, transitionOut: 'none' as const, transitionOutDurationSec: 0 }
+        : s,
+    );
+    void commitScenes([...updatedScenes, nextScene]);
   };
 
   const handleDeleteScene = () => {
@@ -415,7 +429,18 @@ export function App() {
     if (idx > 0 && next[idx - 1]) {
       next[idx - 1] = { ...next[idx - 1], endSec: selectedScene.endSec };
     } else if (next[0]) {
-      next[0] = { ...next[0], startSec: selectedScene.startSec };
+      const nextFirst = next[0];
+      const keepTransitionIn =
+        nextFirst.transitionIn === 'cut' ||
+        nextFirst.transitionIn === 'fade-from-black' ||
+        nextFirst.transitionIn === 'fade-from-white';
+      next[0] = {
+        ...nextFirst,
+        startSec: selectedScene.startSec,
+        ...(keepTransitionIn
+          ? {}
+          : { transitionIn: 'cut' as const, transitionDurationSec: 0 }),
+      };
     }
     setSelectedSceneId(next[Math.max(0, idx - 1)]?.id ?? null);
     void commitScenes(next);
