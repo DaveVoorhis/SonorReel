@@ -6,6 +6,7 @@ dist/
 dist-ssr/
 build/
 out/
+/deploy/
 *.tsbuildinfo
 .vite/
 .cache/

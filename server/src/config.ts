@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,9 @@ import type {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, '..', '..');
+
+dotenv.config({ path: path.join(REPO_ROOT, '.env') });
+dotenv.config();
 
 export function getDataDir(): string {
   const raw = process.env.SONORREEL_DATA_DIR;

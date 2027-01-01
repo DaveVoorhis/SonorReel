@@ -86,15 +86,22 @@ function getCatalogEntry(modelId: WhisperModelId): CatalogEntry {
 }
 
 export function resolveWhisperCliPath(): string | null {
-  const candidates = ['/opt/homebrew/bin/whisper-cli', '/usr/local/bin/whisper-cli'];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
+  if (process.platform !== 'win32') {
+    const candidates = ['/opt/homebrew/bin/whisper-cli', '/usr/local/bin/whisper-cli'];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) return c;
+    }
   }
+  const lookupCmd = process.platform === 'win32' ? 'where' : 'which';
   try {
-    const res = spawnSync('which', ['whisper-cli'], { encoding: 'utf8' });
-    const found = res.stdout?.trim();
-    if (res.status === 0 && found && fs.existsSync(found)) {
-      return found;
+    const res = spawnSync(lookupCmd, ['whisper-cli'], { encoding: 'utf8' });
+    if (res.status === 0 && res.stdout) {
+      for (const line of res.stdout.split(/\r?\n/)) {
+        const found = line.trim();
+        if (found && fs.existsSync(found)) {
+          return found;
+        }
+      }
     }
   } catch {
     // ignore lookup failure
@@ -213,13 +220,36 @@ export function startModelDownload(modelId: WhisperModelId): WhisperModelInfo {
 
   void (async () => {
     let writeStream: fs.WriteStream | null = null;
+    const cleanup = (errorMessage?: string): void => {
+      if (writeStream) {
+        try {
+          writeStream.destroy();
+        } catch {
+          // ignore
+        }
+        writeStream = null;
+      }
+      if (fs.existsSync(partPath)) {
+        try {
+          fs.unlinkSync(partPath);
+        } catch {
+          // ignore
+        }
+      }
+      activeDownloads.delete(modelId);
+      if (!controller.signal.aborted && errorMessage) {
+        failedDownloads.set(modelId, errorMessage);
+      }
+    };
+
     try {
       const response = await fetch(url, {
         redirect: 'follow',
         signal: controller.signal,
       });
       if (!response.ok || !response.body) {
-        throw new Error(`Download failed with HTTP ${response.status}`);
+        cleanup(`Download failed with HTTP ${response.status}`);
+        return;
       }
 
       const contentLength = Number.parseInt(response.headers.get('content-length') ?? '0', 10);
@@ -234,7 +264,8 @@ export function startModelDownload(modelId: WhisperModelId): WhisperModelInfo {
         const { done, value } = await reader.read();
         if (done) break;
         if (controller.signal.aborted) {
-          throw new Error('Download cancelled');
+          cleanup();
+          return;
         }
         const chunk = Buffer.from(value);
         state.bytesDownloaded += chunk.length;
@@ -260,31 +291,15 @@ export function startModelDownload(modelId: WhisperModelId): WhisperModelInfo {
       writeStream = null;
 
       if (controller.signal.aborted) {
-        throw new Error('Download cancelled');
+        cleanup();
+        return;
       }
 
       fs.renameSync(partPath, finalPath);
       activeDownloads.delete(modelId);
       failedDownloads.delete(modelId);
     } catch (err) {
-      if (writeStream) {
-        try {
-          writeStream.destroy();
-        } catch {
-          // ignore
-        }
-      }
-      if (fs.existsSync(partPath)) {
-        try {
-          fs.unlinkSync(partPath);
-        } catch {
-          // ignore
-        }
-      }
-      activeDownloads.delete(modelId);
-      if (!controller.signal.aborted) {
-        failedDownloads.set(modelId, err instanceof Error ? err.message : String(err));
-      }
+      cleanup(err instanceof Error ? err.message : String(err));
     }
   })();
 

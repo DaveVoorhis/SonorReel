@@ -33,7 +33,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(msg);
   }
   if (res.status === 204) return undefined as T;
-  return res.json() as Promise<T>;
+  return (await res.json()) as T;
 }
 
 export function mediaUrl(projectId: string, category: 'audio' | 'assets' | 'keyframes' | 'clips' | 'renders', filename: string, download = false): string {
@@ -418,4 +418,18 @@ export function useProjectEvents(
   }, [projectId, onJob, onProjectChanged, onRateLimit]);
 
   return connected;
+}
+
+export function useSessionStream(): void {
+  useEffect(() => {
+    const es = new EventSource('/api/session/stream');
+    const closeStream = () => {
+      es.close();
+    };
+    window.addEventListener('beforeunload', closeStream);
+    return () => {
+      window.removeEventListener('beforeunload', closeStream);
+      es.close();
+    };
+  }, []);
 }

@@ -175,6 +175,15 @@ class JobManager {
       .slice(0, 60);
   }
 
+  hasActiveJobs(): boolean {
+    return (
+      this.activeGen > 0 ||
+      this.activeAssemble > 0 ||
+      this.genQueue.length > 0 ||
+      this.assembleQueue.length > 0
+    );
+  }
+
   getJob(jobId: string): Job | undefined {
     return this.jobs.get(jobId);
   }
@@ -234,11 +243,11 @@ class JobManager {
     const maxConc = isCloud ? 1 : this.maxGenConcurrency;
     while (this.activeGen < maxConc && this.genQueue.length > 0) {
       const task = this.genQueue.shift()!;
-      this.runTask(task);
+      void this.runTask(task);
     }
     while (this.activeAssemble < 1 && this.assembleQueue.length > 0) {
       const task = this.assembleQueue.shift()!;
-      this.runTask(task);
+      void this.runTask(task);
     }
   }
 

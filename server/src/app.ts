@@ -232,7 +232,7 @@ const SettingsPatchSchema = z.object({
     .enum(['tiny', 'base', 'small', 'medium', 'large-v3-turbo-q5_0', 'large-v3-turbo'])
     .optional(),
   displayCurrency: z.string().regex(/^[A-Za-z]{3}$/).optional(),
-  customFxRate: z.number().positive().finite().nullable().optional(),
+  customFxRate: z.number().positive().nullable().optional(),
 });
 
 const StyleBiblePatchSchema = z.object({
@@ -285,15 +285,21 @@ const SceneSchema = z.object({
   shots: z.array(z.any()).optional(),
 });
 
-export function createApp(): express.Express {
+export interface CreateAppOptions {
+  onSessionClientCountChange?: (count: number) => void;
+}
+
+export function createApp(options?: CreateAppOptions): express.Express {
   const app = express();
   app.use(cors());
   app.use(express.json({ limit: '10mb' }));
+  let activeSessionClients = 0;
 
   app.get('/api/health', async (_req, res) => {
     const ffmpegVersion = await getFfmpegVersion();
     res.json({
       ok: true,
+      app: 'sonorreel',
       ffmpegVersion,
       dataDir: getDataDir(),
     });
@@ -1314,6 +1320,30 @@ export function createApp(): express.Express {
     res.json({ ok: true });
   });
 
+  app.get('/api/session/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    activeSessionClients += 1;
+    options?.onSessionClientCountChange?.(activeSessionClients);
+    res.write(`event: connected\ndata: ${JSON.stringify({ clients: activeSessionClients })}\n\n`);
+
+    const heartbeat = setInterval(() => {
+      res.write(': ping\n\n');
+    }, 20_000);
+
+    let closed = false;
+    req.on('close', () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(heartbeat);
+      activeSessionClients = Math.max(0, activeSessionClients - 1);
+      options?.onSessionClientCountChange?.(activeSessionClients);
+    });
+  });
+
   app.get('/api/projects/:id/events', (req, res) => {
     const projectId = req.params.id;
     res.setHeader('Content-Type', 'text/event-stream');
@@ -1379,10 +1409,11 @@ export function createApp(): express.Express {
 
   // Serve built client when available
   const clientDist = path.join(REPO_ROOT, 'client', 'dist');
-  if (fs.existsSync(clientDist)) {
+  const clientIndex = path.join(clientDist, 'index.html');
+  if (fs.existsSync(clientIndex)) {
     app.use(express.static(clientDist));
     app.get(/^(?!\/api|\/media).*/, (_req, res) => {
-      res.sendFile(path.join(clientDist, 'index.html'));
+      res.sendFile(clientIndex);
     });
   }
 

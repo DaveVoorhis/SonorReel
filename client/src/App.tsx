@@ -17,7 +17,7 @@ import {
   type Scene,
   type StyleBible,
 } from '@sonorreel/shared';
-import { api, useProjectEvents } from './api/client';
+import { api, useProjectEvents, useSessionStream } from './api/client';
 import { AudioTimeline } from './components/AudioTimeline';
 import { ExportView } from './components/ExportView';
 import { Header, type StudioTab } from './components/Header';
@@ -33,6 +33,7 @@ import { StyleCastView } from './components/StyleCastView';
 import { TranscribeModal } from './components/TranscribeModal';
 
 export function App() {
+  useSessionStream();
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [activeProject, setActiveProject] = useState<Project | null>(null);
   const [sharedAssets, setSharedAssets] = useState<AssetRef[]>([]);

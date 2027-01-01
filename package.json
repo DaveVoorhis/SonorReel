@@ -11,6 +11,10 @@
   ],
   "scripts": {
     "dev": "concurrently -k -n server,client -c cyan,magenta \"npm -w server run dev\" \"npm -w client run dev\"",
+    "start": "node scripts/launch.mjs",
+    "deploy": "node scripts/deploy.mjs",
+    "install-app": "node scripts/install-app.mjs",
+    "uninstall-app": "node scripts/install-app.mjs --uninstall",
     "build": "npm -w shared run build && npm -w server run build && npm -w client run build",
     "test": "npm -w shared run test && npm -w server run test",
     "typecheck": "npm -w shared run typecheck && npm -w server run typecheck && npm -w client run typecheck"
@@ -18,6 +22,6 @@
   "devDependencies": {
     "concurrently": "^9.1.2",
     "typescript": "^5.8.2",
-    "vitest": "^3.0.7"
+    "vitest": "^5.1.2"
   }
 }
