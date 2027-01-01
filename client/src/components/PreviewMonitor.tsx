@@ -154,7 +154,6 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
   }, [project.scenes]);
 
   const activeJobs = jobs.filter((j) => j.status === 'queued' || j.status === 'running');
-  const recentJobs = jobs.slice(0, 6);
 
   const handleSyncedPreview = () => {
     const vid = videoRef.current;
@@ -212,8 +211,8 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
   };
 
   return (
-    <aside className="flex h-full flex-col gap-3 overflow-y-auto border-l border-[#2a3040] bg-[#141720] p-4">
-      <div className="flex items-center justify-between">
+    <aside className="flex h-full min-h-0 flex-col gap-2.5 overflow-y-auto border-l border-[#2a3040] bg-[#141720] p-3">
+      <div className="flex shrink-0 items-center justify-between">
         <div className="flex items-center gap-2">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
             Preview Monitor
@@ -234,7 +233,7 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
 
       {/* Clip / Keyframe mode toggle when both exist */}
       {activeClip && activeKf && (
-        <div className="inline-flex w-full rounded-lg border border-[#2a3040] bg-[#0b0d12] p-0.5 text-[11px]">
+        <div className="inline-flex w-full shrink-0 rounded-lg border border-[#2a3040] bg-[#0b0d12] p-0.5 text-[11px]">
           <button
             type="button"
             onClick={() => onPreviewModeChange('clip')}
@@ -263,7 +262,7 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
       )}
 
       {/* Monitor screen */}
-      <div className="relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-xl border border-[#2a3040] bg-[#0b0d12]">
+      <div className="relative flex aspect-video w-full shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[#2a3040] bg-[#0b0d12]">
         {effectiveMode === 'clip' && activeClip ? (
           <video
             key={activeClip.id}
@@ -271,13 +270,13 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
             src={mediaUrl(project.id, 'clips', activeClip.filename)}
             controls
             playsInline
-            className="h-full w-full object-contain"
+            className="absolute inset-0 h-full w-full object-contain"
           />
         ) : effectiveMode === 'keyframe' && activeKf ? (
           <img
             src={mediaUrl(project.id, 'keyframes', activeKf.filename)}
             alt="Shot keyframe preview"
-            className="h-full w-full object-contain"
+            className="absolute inset-0 h-full w-full object-contain"
           />
         ) : (
           <div className="flex flex-col items-center gap-2 px-6 text-center text-slate-500">
@@ -299,7 +298,7 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
           </div>
         )}
         {isKeyframePlaybackActive && playbackTarget && playbackTarget.endSec > playbackTarget.startSec && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/50">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-1 bg-black/50">
             <div
               className="h-full bg-amber-400"
               style={{
@@ -324,7 +323,7 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
           type="button"
           onClick={handleSyncedPreview}
           disabled={previewingSynced}
-          className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 text-xs font-medium text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-60"
+          className="inline-flex h-7 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 text-xs font-medium text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-60"
         >
           <Volume2 className="h-3.5 w-3.5" />
           {previewingSynced ? 'Playing with song…' : 'Preview with Song Audio'}
@@ -332,8 +331,8 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
       )}
 
       {/* Batch Studio Controls */}
-      <div className="rounded-xl border border-[#2a3040] bg-[#1c202c] p-3">
-        <div className="mb-2.5 flex items-center justify-between text-xs">
+      <div className="shrink-0 rounded-xl border border-[#2a3040] bg-[#1c202c] p-2.5">
+        <div className="mb-2 flex items-center justify-between text-xs">
           <span className="font-semibold text-slate-200">Batch Pipeline</span>
           <span className="font-mono-time text-[11px] text-slate-400">
             {stats.readyClips}/{stats.totalShots} clips
@@ -343,7 +342,7 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
           </span>
         </div>
 
-        <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-[#0b0d12]">
+        <div className="mb-2 h-1.5 w-full overflow-hidden rounded-full bg-[#0b0d12]">
           <div
             className="h-full rounded-full bg-emerald-500 transition-all"
             style={{
@@ -355,14 +354,14 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
         {cooldownRemainingSec > 0 && (
           <div
             role="status"
-            className="mb-2.5 flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200"
+            className="mb-2 flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200"
           >
             <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
             <span>Quota cooldown ({cooldownRemainingSec}s)…</span>
           </div>
         )}
 
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-1.5">
           <button
             type="button"
             onClick={onGenerateAllKeyframes}
@@ -370,7 +369,7 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
             title={
               cooldownRemainingSec > 0 ? `Quota cooldown (${cooldownRemainingSec}s)` : undefined
             }
-            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#2a3040] bg-[#141720] text-xs font-medium text-slate-200 transition hover:border-amber-500/60 hover:text-amber-200 disabled:opacity-40"
+            className="inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-[#2a3040] bg-[#141720] text-xs font-medium text-slate-200 transition hover:border-amber-500/60 hover:text-amber-200 disabled:opacity-40"
           >
             <ImageIcon className="h-3.5 w-3.5" />
             Generate All Keyframes ({stats.readyKfs}/{stats.totalShots})
@@ -383,7 +382,7 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
             title={
               cooldownRemainingSec > 0 ? `Quota cooldown (${cooldownRemainingSec}s)` : undefined
             }
-            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:opacity-40"
+            className="inline-flex h-7 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:opacity-40"
           >
             <Film className="h-3.5 w-3.5" />
             {stats.markedReplaceClips > 0 && stats.missingClips > 0
@@ -398,7 +397,7 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
           <button
             type="button"
             onClick={onGoToExport}
-            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25"
+            className="inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25"
           >
             <Clapperboard className="h-3.5 w-3.5" />
             Assemble Music Video
@@ -407,8 +406,8 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
       </div>
 
       {/* Live Job Queue */}
-      <div className="flex flex-1 flex-col gap-2">
-        <div className="flex items-center justify-between">
+      <div className="flex min-h-[76px] flex-1 flex-col gap-1.5 overflow-hidden">
+        <div className="flex shrink-0 items-center justify-between">
           <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             Activity Queue
           </h4>
@@ -419,16 +418,16 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
           )}
         </div>
 
-        {recentJobs.length === 0 ? (
-          <p className="rounded-lg border border-dashed border-[#2a3040] px-3 py-4 text-center text-[11px] text-slate-500">
+        {jobs.length === 0 ? (
+          <p className="flex min-h-0 flex-1 items-center justify-center rounded-lg border border-dashed border-[#2a3040] px-3 py-4 text-center text-[11px] text-slate-500">
             No generation jobs yet.
           </p>
         ) : (
-          <div className="flex flex-col gap-1.5">
-            {recentJobs.map((j) => (
+          <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-1">
+            {jobs.map((j) => (
               <div
                 key={j.id}
-                className="rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2.5 py-2 text-[11px]"
+                className="shrink-0 rounded-lg border border-[#2a3040] bg-[#0b0d12] px-2.5 py-2 text-[11px]"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-1.5">
@@ -439,14 +438,14 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
                     ) : (
                       <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
                     )}
-                    <span className="truncate text-slate-200">{j.message}</span>
+                    <span title={j.message} className="truncate text-slate-200">{j.message}</span>
                   </div>
                   {(j.status === 'running' || j.status === 'queued') && (
                     <button
                       type="button"
                       onClick={() => onCancelJob(j.id)}
                       title="Cancel job"
-                      className="text-slate-500 transition hover:text-rose-400"
+                      className="shrink-0 text-slate-500 transition hover:text-rose-400"
                     >
                       <XCircle className="h-3.5 w-3.5" />
                     </button>

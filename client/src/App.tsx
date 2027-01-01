@@ -901,7 +901,7 @@ export function App() {
           </div>
         </main>
       ) : activeTab === 'timeline' ? (
-        <main className="flex flex-1 flex-col overflow-hidden">
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <AudioTimeline
             project={activeProject}
             peaks={peaks}
@@ -941,8 +941,8 @@ export function App() {
             }}
           />
 
-          <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
-            <div className="min-h-0 overflow-hidden lg:col-span-8">
+          <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] lg:grid-rows-1 2xl:grid-cols-[minmax(0,1fr)_420px]">
+            <div className="h-full min-h-0 overflow-hidden">
               {selectedScene ? (
                 <SceneEditor
                   project={activeProject}
@@ -1001,7 +1001,7 @@ export function App() {
               )}
             </div>
 
-            <div className="min-h-0 overflow-hidden lg:col-span-4">
+            <div className="h-full min-h-0 overflow-hidden">
               <PreviewMonitor
                 project={activeProject}
                 scene={monitorScene}
