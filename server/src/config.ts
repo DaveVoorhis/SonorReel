@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
@@ -16,9 +17,44 @@ export const REPO_ROOT = path.resolve(__dirname, '..', '..');
 dotenv.config({ path: path.join(REPO_ROOT, '.env') });
 dotenv.config();
 
+export function expandHomeDir(
+  rawPath: string,
+  homeDir = os.homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === '~') {
+    return homeDir;
+  }
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    const p = platform === 'win32' ? path.win32 : path.posix;
+    return p.join(homeDir, trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+export function getDefaultDataDir(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir = os.homedir(),
+): string {
+  if (platform === 'darwin') {
+    return path.posix.join(homeDir, 'Library', 'Application Support', 'SonorReel');
+  }
+  if (platform === 'win32') {
+    const localAppData = env.LOCALAPPDATA?.trim() || path.win32.join(homeDir, 'AppData', 'Local');
+    return path.win32.join(localAppData, 'SonorReel');
+  }
+  const xdgDataHome = env.XDG_DATA_HOME?.trim();
+  if (xdgDataHome) {
+    return path.posix.join(expandHomeDir(xdgDataHome, homeDir, platform), 'sonorreel');
+  }
+  return path.posix.join(homeDir, '.local', 'share', 'sonorreel');
+}
+
 export function getDataDir(): string {
-  const raw = process.env.SONORREEL_DATA_DIR;
-  return raw ? path.resolve(raw) : path.join(REPO_ROOT, 'data');
+  const raw = process.env.SONORREEL_DATA_DIR?.trim();
+  return raw ? path.resolve(expandHomeDir(raw)) : getDefaultDataDir();
 }
 
 export function getSettingsPath(): string {
@@ -101,6 +137,7 @@ export function getPublicSettings(): PublicSettings {
     defaultWhisperModel: s.defaultWhisperModel,
     displayCurrency: s.displayCurrency || 'USD',
     customFxRate: s.customFxRate ?? null,
+    dataDir: getDataDir(),
   };
 }
 

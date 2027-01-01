@@ -4,7 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isDirectExecution, parseInstallAppArgs } from './lib/launchUtils.mjs';
+import {
+  expandHomeDir,
+  getDefaultDataDir,
+  isDirectExecution,
+  parseInstallAppArgs,
+} from './lib/launchUtils.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_APP_ROOT = path.resolve(__dirname, '..');
@@ -86,7 +91,7 @@ function buildLaunchArgs({ port, dataDir, appMode, autoStopSec }) {
     args.push('--port', String(port));
   }
   if (dataDir) {
-    args.push('--data-dir', path.resolve(dataDir));
+    args.push('--data-dir', path.resolve(expandHomeDir(dataDir)));
   }
   return args;
 }
@@ -277,11 +282,13 @@ export async function installApp(argv = process.argv.slice(2), options = {}) {
   const launchArgs = buildLaunchArgs({ port, dataDir, appMode, autoStopSec });
   const version = readAppVersion(appRoot);
 
+  const effectiveDataDir = dataDir ? path.resolve(expandHomeDir(dataDir)) : getDefaultDataDir(platform);
+
   if (platform === 'darwin') {
     const bundlePath = destPath ?? path.join(os.homedir(), 'Applications', 'SonorReel.app');
     const macOsDir = path.join(bundlePath, 'Contents', 'MacOS');
     const resourcesDir = path.join(bundlePath, 'Contents', 'Resources');
-    const logFile = path.join(dataDir ? path.resolve(dataDir) : path.join(appRoot, 'data'), 'server.log');
+    const logFile = path.join(effectiveDataDir, 'server.log');
 
     fs.rmSync(bundlePath, { recursive: true, force: true });
     fs.mkdirSync(macOsDir, { recursive: true });
@@ -303,6 +310,7 @@ export async function installApp(argv = process.argv.slice(2), options = {}) {
 
     console.log(`Installed SonorReel app launcher at: ${bundlePath}`);
     console.log(`  App icon:  ${hasIcns ? icnsPath : 'default (icon generation skipped)'}`);
+    console.log(`  Data dir:  ${effectiveDataDir}`);
     console.log(`  Auto-stop: ${autoStopSec !== null ? `${autoStopSec}s after window closes` : 'disabled'}`);
     console.log(`  Logs:      ${logFile}`);
     return 0;

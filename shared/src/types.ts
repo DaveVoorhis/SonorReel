@@ -262,6 +262,7 @@ export interface PublicSettings {
   defaultWhisperModel: WhisperModelId;
   displayCurrency: string;
   customFxRate: number | null;
+  dataDir: string;
 }
 
 export interface FxRatesPayload {

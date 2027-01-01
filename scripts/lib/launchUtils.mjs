@@ -1,9 +1,41 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MIN_NODE_MAJOR = 20;
+
+export function expandHomeDir(rawPath, homeDir = os.homedir(), platform = process.platform) {
+  const trimmed = String(rawPath ?? '').trim();
+  if (trimmed === '~') {
+    return homeDir;
+  }
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    const p = platform === 'win32' ? path.win32 : path.posix;
+    return p.join(homeDir, trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+export function getDefaultDataDir(
+  platform = process.platform,
+  env = process.env,
+  homeDir = os.homedir(),
+) {
+  if (platform === 'darwin') {
+    return path.posix.join(homeDir, 'Library', 'Application Support', 'SonorReel');
+  }
+  if (platform === 'win32') {
+    const localAppData = env?.LOCALAPPDATA?.trim() || path.win32.join(homeDir, 'AppData', 'Local');
+    return path.win32.join(localAppData, 'SonorReel');
+  }
+  const xdgDataHome = env?.XDG_DATA_HOME?.trim();
+  if (xdgDataHome) {
+    return path.posix.join(expandHomeDir(xdgDataHome, homeDir, platform), 'sonorreel');
+  }
+  return path.posix.join(homeDir, '.local', 'share', 'sonorreel');
+}
 
 export function isDirectExecution(metaUrl, argv1 = process.argv[1]) {
   if (!argv1) return false;

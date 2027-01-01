@@ -730,6 +730,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </details>
 
+        <div className="flex flex-col gap-1 rounded-xl border border-[#2a3040] bg-[#0b0d12] px-3 py-2.5">
+          <span className="text-[11px] font-medium text-slate-400">Data Storage Directory</span>
+          <span
+            title={settings.dataDir}
+            className="select-all truncate font-mono text-[11px] text-slate-200"
+          >
+            {settings.dataDir}
+          </span>
+        </div>
+
         <div className="flex justify-end gap-2">
           <button
             type="button"

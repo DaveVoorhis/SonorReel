@@ -8,8 +8,10 @@ import {
   MIN_NODE_MAJOR,
   checkNodeVersion,
   detectFfmpeg,
+  expandHomeDir,
   getAppModeBrowserCommand,
   getBrowserOpenCommand,
+  getDefaultDataDir,
   isBuildStale,
   isDirectExecution,
   isSonorReelHealth,
@@ -30,14 +32,14 @@ Launch the SonorReel backend server and open the web studio in a dedicated brows
 
 Options:
   -p, --port <port>            Local port on 127.0.0.1 (default: PORT env/.env or 3001)
-      --data-dir <path>        Override SONORREEL_DATA_DIR for this session
+      --data-dir <path>        Override SONORREEL_DATA_DIR (default: OS user-data directory)
       --app                    Open in chromeless Chromium --app mode (default)
       --browser, --tab         Open as a normal tab in the default browser
       --no-open                Do not automatically open a browser window
       --auto-stop              Stop server 8s after last browser window closes
       --auto-stop-seconds <s>  Custom auto-stop idle timeout in seconds (also --auto-stop=<s>)
       --no-auto-stop           Keep server running after the browser window closes
-      --detach                 Run server detached in the background (logs to server.log)
+      --detach                 Run server detached in the background (logs to <data-dir>/server.log)
       --log-file <path>        Log file path used with --detach
       --build, --rebuild       Force rebuild before starting (source repo only)
       --skip-build             Skip automatic staleness rebuild check (source repo only)
@@ -184,8 +186,16 @@ export async function launchApp(argv = process.argv.slice(2), options = {}) {
     args.port !== null
       ? args.port
       : parsePort(process.env.PORT ?? envDefaults.PORT, 3001);
-  const rawDataDir = args.dataDir ?? process.env.SONORREEL_DATA_DIR ?? envDefaults.SONORREEL_DATA_DIR;
-  const dataDir = rawDataDir ? path.resolve(appRoot, rawDataDir) : null;
+  const argDataDir = args.dataDir?.trim();
+  const envDataDir = process.env.SONORREEL_DATA_DIR?.trim();
+  const dotenvDataDir = envDefaults.SONORREEL_DATA_DIR?.trim();
+  const dataDir = argDataDir
+    ? path.resolve(expandHomeDir(argDataDir))
+    : envDataDir
+      ? path.resolve(expandHomeDir(envDataDir))
+      : dotenvDataDir
+        ? path.resolve(appRoot, expandHomeDir(dotenvDataDir))
+        : null;
   const url = `http://127.0.0.1:${port}`;
   const sourceRepo = isSourceRepo(appRoot);
 
@@ -259,8 +269,8 @@ export async function launchApp(argv = process.argv.slice(2), options = {}) {
 
   if (args.detach) {
     const logPath = args.logFile
-      ? path.resolve(args.logFile)
-      : path.join(dataDir ?? path.join(appRoot, 'data'), 'server.log');
+      ? path.resolve(expandHomeDir(args.logFile))
+      : path.join(dataDir ?? getDefaultDataDir(), 'server.log');
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
     const logFd = fs.openSync(logPath, 'a');
 

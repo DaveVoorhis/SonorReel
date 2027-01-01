@@ -1,21 +1,21 @@
 # SonorReel
 
-SonorReel is a local web studio for turning audio tracks into storyboarded, AI-generated music videos. It is structured as a TypeScript monorepo with a React 19 + Vite + Tailwind CSS client, an Express 5 + FFmpeg server, and a shared planning and pricing package. The server binds locally to `127.0.0.1:3001` and keeps all project media, shared cast libraries, settings, caches, and local Whisper models in `data/`.
+SonorReel is a local web studio for turning audio tracks into storyboarded, AI-generated music videos. It is structured as a TypeScript monorepo with a React 19 + Vite + Tailwind CSS client, an Express 5 + FFmpeg server, and a shared planning and pricing package. The server binds locally to `127.0.0.1:3001` and keeps all project media, shared cast libraries, settings, caches, and local Whisper models in a centralized OS user-data directory (`~/Library/Application Support/SonorReel` on macOS, `%LOCALAPPDATA%\SonorReel` on Windows, `${XDG_DATA_HOME:-~/.local/share}/sonorreel` on Linux) so dev runs, `npm start`, desktop app shortcuts, and deployed bundles all share the same library.
 
 ## Key Features
 
 - **Audio Timeline & Waveform Studio**: Upload audio tracks (`MP3`, `WAV`, `FLAC`, `M4A`, `MP4`, `OGG`, `OPUS`, `AAC`, `MOV`, `WEBM`, `MKV`, `AIF`/`AIFF`, up to 150 MB), generate FFmpeg waveform peaks, scrub and play audio, loop individual scenes, and split scenes at the playhead.
 - **Lyrics Import & Audio Transcription**: Import `.lrc` or plain lyrics, or transcribe audio into timed scenes and visual prompts using either:
-  - **Local Whisper (`whisper-cli`)** with an in-app GGML model manager (`tiny`, `base`, `small`, `large-v3-turbo-q5_0` [recommended], `medium`, `large-v3-turbo`) downloaded into `data/models/`.
+  - **Local Whisper (`whisper-cli`)** with an in-app GGML model manager (`tiny`, `base`, `small`, `large-v3-turbo-q5_0` [recommended], `medium`, `large-v3-turbo`) downloaded into `<data-dir>/models/`.
   - **Gemini Audio** using your configured Gemini API key.
-- **Style Bible & Cast/Reference Assets**: Define a project-wide visual style, color palette, cinematography, negative prompt, aspect ratio (`16:9` or `9:16`), resolution (`720p`, `1080p`, or `4k`), and default Veo tier (`lite`, `fast`, or `standard`). Manage project-scoped assets alongside a **shared cross-project cast/reference library** (`data/library/`), create text-only or image-backed references (`PNG`, `JPG`, `WEBP`), edit assets inline, generate AI reference images directly on assets, and attach up to 3 image-backed references per scene.
+- **Style Bible & Cast/Reference Assets**: Define a project-wide visual style, color palette, cinematography, negative prompt, aspect ratio (`16:9` or `9:16`), resolution (`720p`, `1080p`, or `4k`), and default Veo tier (`lite`, `fast`, or `standard`). Manage project-scoped assets alongside a **shared cross-project cast/reference library** (`<data-dir>/library/`), create text-only or image-backed references (`PNG`, `JPG`, `WEBP`), edit assets inline, generate AI reference images directly on assets, and attach up to 3 image-backed references per scene.
 - **Shot Planning, Takes & Preview**: Automatically split scenes into Veo-compatible `4s`, `6s`, or `8s` shots (locked to `8s` for `1080p`/`4k` or shots with reference images). Keep multiple keyframe and clip takes per shot with take deletion, mark existing clips for non-destructive batch regeneration, toggle the preview monitor between clips and keyframes, preserve unsaved scene/shot draft edits before generation, scope resized-shot warnings to shots with existing clips, chain last-frame continuity between shots, and enhance scene prompts with Gemini (`gemini-3.5-flash`) with a deterministic offline fallback in Mock Studio mode.
 - **Video Generation Providers & Cloud Quota Protection**:
   - `mock` (**Mock Studio**, default, `$0`): Renders local FFmpeg animated storyboard clips and SVG/PNG storyboard cards for zero-cost end-to-end testing.
   - `veo-gemini` (**Veo 3.1 · Gemini API**): Uses `GEMINI_API_KEY` for Veo 3.1 video clips and `gemini-3.1-flash-image` keyframes (audio billing is always included by the Gemini API).
   - `veo-vertex` (**Veo 3.1 · Vertex AI**): Uses a Google Cloud project and location via Application Default Credentials (ADC), with optional video-only billing (`preferVideoOnlyOnVertex`) to reduce cost when pairing with your own master audio track.
   - Cloud jobs serialize generation with a `2.5s` pacing gap, automatically back off and retry `429` / `RESOURCE_EXHAUSTED` responses (honoring `Retry-After`), and broadcast live quota cooldown status over SSE.
-- **Live Cost Estimation & Multi-Currency Display**: Estimate per-shot, per-scene, and whole-project USD costs across tiers and resolutions, with optional live exchange rate conversion (cached in `data/fx-cache.json`) or a custom FX rate.
+- **Live Cost Estimation & Multi-Currency Display**: Estimate per-shot, per-scene, and whole-project USD costs across tiers and resolutions, with optional live exchange rate conversion (cached in `<data-dir>/fx-cache.json`) or a custom FX rate.
 - **FFmpeg Assembly & Export**: Assemble active shot takes with scene boundary transitions (`cut`, `crossfade`, `fade-black`, `fade-white`, `wipe-left`, `wipe-right`, `dissolve`), opening/closing fades (`fade-from-black`, `fade-from-white`, `fade-to-black`, `fade-to-white`, up to `5s`), optional burned-in lyric overlays, and the master audio track into `720p` or `1080p` (`24` or `30` fps) MP4 renders. Progress streams live over Server-Sent Events (SSE) with active job cancellation, and Render History lists timestamped exports newest-first while automatically selecting each new render.
 
 ## Prerequisites
@@ -49,7 +49,7 @@ The simplest way to run SonorReel locally is the cross-platform launcher. It che
   ```
 - **Windows**: double-click `start.bat` (or run `start.bat` in Command Prompt/PowerShell)
 
-Optionally copy `.env.example` to `.env` before launching. You can also configure providers, API keys, models, transcription defaults, and display currency directly in the in-app **Settings** modal (saved to `data/settings.json`).
+Optionally copy `.env.example` to `.env` before launching. You can also configure providers, API keys, models, transcription defaults, and display currency directly in the in-app **Settings** modal (saved to `<data-dir>/settings.json`, where the active storage path is also displayed).
 
 ### Launcher Options
 
@@ -136,7 +136,7 @@ npm run deploy -- --dir /path/to/sonorreel --copy-env --launch
 | `--detach` | Run detached when using `--launch` |
 | `--no-open` | Do not open a browser window when using `--launch` |
 
-Re-running `npm run deploy` against an existing destination upgrades the compiled app and scripts while **preserving existing `data/` and `.env`**. To share one project/media library between your repo and a deployed bundle, set `SONORREEL_DATA_DIR` in `.env` or pass `--data-dir <path>` to the launcher.
+Re-running `npm run deploy` against an existing destination upgrades the compiled app and scripts while **preserving any existing `.env` or legacy `<dest>/data/` directory untouched**. By default, deployed bundles share the centralized OS user-data library with source launches; pass `--data-dir <path>` (or set `SONORREEL_DATA_DIR` in `.env`) to isolate a bundle's data directory.
 
 Once deployed, start the bundle with `start.command` (macOS), `./start.sh` (macOS/Linux), `start.bat` (Windows), `node scripts/launch.mjs`, or install a desktop shortcut with `node scripts/install-app.mjs` inside the deployed directory.
 
@@ -155,12 +155,12 @@ Once deployed, start the bundle with `start.command` (macOS), `./start.sh` (macO
 
 ## Configuration (Environment Variables)
 
-Defaults can be set via `.env` (loaded from the app root regardless of working directory) or process environment variables. Settings saved through the in-app **Settings** modal are persisted in `data/settings.json` (gitignored) and override `.env` defaults.
+Defaults can be set via `.env` (loaded from the app root regardless of working directory) or process environment variables. Settings saved through the in-app **Settings** modal are persisted in `<data-dir>/settings.json` and override `.env` defaults.
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `PORT` | `3001` | Local HTTP port for the Express server (binds to `127.0.0.1`) |
-| `SONORREEL_DATA_DIR` | `./data` | Root directory for projects, media, shared library, settings, caches, and Whisper models |
+| `SONORREEL_DATA_DIR` | OS user-data dir (`~/Library/Application Support/SonorReel`, `%LOCALAPPDATA%\SonorReel`, `${XDG_DATA_HOME:-~/.local/share}/sonorreel`) | Root directory for projects, media, shared library, settings, caches, and Whisper models (`~` is expanded) |
 | `DEFAULT_PROVIDER` | `mock` | Default provider (`mock`, `veo-gemini`, or `veo-vertex`) |
 | `GEMINI_API_KEY` | *(empty)* | Gemini API key for Veo 3.1, Gemini image keyframes, Gemini Audio transcription, and prompt enhancement |
 | `GOOGLE_CLOUD_PROJECT` | *(empty)* | Google Cloud project ID for Vertex AI (`veo-vertex`) |
@@ -188,7 +188,6 @@ SonorReel/
 ├── server/          # Express 5 API, SSE job manager, providers, Whisper & FFmpeg services
 ├── shared/          # Shared TypeScript types, LRC parser, shot planner, prompt composer, pricing
 ├── scripts/         # Cross-platform launcher, deployer, desktop shortcut installer, and helpers
-├── data/            # Runtime data (gitignored): settings.json, fx-cache.json, library/, models/, projects/
 ├── deploy/          # Default standalone deployment output directory (gitignored)
 ├── start.sh         # POSIX (macOS/Linux) launcher wrapper
 ├── start.command    # macOS Finder double-click launcher wrapper
@@ -198,6 +197,8 @@ SonorReel/
 ├── LICENSE          # Apache License, Version 2.0
 └── package.json     # npm workspace root
 ```
+
+Runtime data (`settings.json`, `fx-cache.json`, `library/`, `models/`, `projects/`, and detached `server.log`) is stored outside the repo in the OS user-data directory by default (`SONORREEL_DATA_DIR` or `--data-dir` overrides it).
 
 ## License
 

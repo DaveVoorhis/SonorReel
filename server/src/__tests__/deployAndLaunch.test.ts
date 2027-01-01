@@ -7,9 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   checkNodeVersion,
+  expandHomeDir,
   findChromiumBrowser,
   getAppModeBrowserCommand,
   getBrowserOpenCommand,
+  getDefaultDataDir,
   getRequiredBuildOutputs,
   isBuildStale,
   isDirectExecution,
@@ -30,6 +32,11 @@ import {
   installApp,
   uninstallApp,
 } from '../../../scripts/install-app.mjs';
+import {
+  expandHomeDir as serverExpandHomeDir,
+  getDataDir,
+  getDefaultDataDir as serverGetDefaultDataDir,
+} from '../config.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -492,6 +499,85 @@ describe('launchUtils', () => {
     expect(isDirectExecution(realUrl, otherFile)).toBe(false);
     expect(isDirectExecution(realUrl, undefined)).toBe(false);
   });
+
+  it('resolves centralized default data directories consistently across scripts and server', () => {
+    expect(expandHomeDir('~', '/Users/alice', 'darwin')).toBe('/Users/alice');
+    expect(serverExpandHomeDir('~', '/Users/alice', 'darwin')).toBe('/Users/alice');
+    expect(expandHomeDir('~/SonorReelData', '/Users/alice', 'darwin')).toBe(
+      '/Users/alice/SonorReelData',
+    );
+    expect(serverExpandHomeDir('~/SonorReelData', '/Users/alice', 'darwin')).toBe(
+      '/Users/alice/SonorReelData',
+    );
+    expect(expandHomeDir('/abs/path', '/Users/alice', 'darwin')).toBe('/abs/path');
+    expect(expandHomeDir('relative/path', '/Users/alice', 'darwin')).toBe('relative/path');
+    expect(expandHomeDir('~\\AppData\\SonorReel', 'C:\\Users\\alice', 'win32')).toBe(
+      'C:\\Users\\alice\\AppData\\SonorReel',
+    );
+    expect(serverExpandHomeDir('~\\AppData\\SonorReel', 'C:\\Users\\alice', 'win32')).toBe(
+      'C:\\Users\\alice\\AppData\\SonorReel',
+    );
+
+    expect(getDefaultDataDir('darwin', {}, '/Users/alice')).toBe(
+      '/Users/alice/Library/Application Support/SonorReel',
+    );
+    expect(serverGetDefaultDataDir('darwin', {}, '/Users/alice')).toBe(
+      '/Users/alice/Library/Application Support/SonorReel',
+    );
+
+    expect(
+      getDefaultDataDir('win32', { LOCALAPPDATA: 'C:\\Users\\dave\\AppData\\Local' }, 'C:\\Users\\dave'),
+    ).toBe('C:\\Users\\dave\\AppData\\Local\\SonorReel');
+    expect(
+      serverGetDefaultDataDir('win32', { LOCALAPPDATA: 'C:\\Users\\dave\\AppData\\Local' }, 'C:\\Users\\dave'),
+    ).toBe('C:\\Users\\dave\\AppData\\Local\\SonorReel');
+    expect(getDefaultDataDir('win32', {}, 'C:\\Users\\dave')).toBe(
+      'C:\\Users\\dave\\AppData\\Local\\SonorReel',
+    );
+    expect(serverGetDefaultDataDir('win32', {}, 'C:\\Users\\dave')).toBe(
+      'C:\\Users\\dave\\AppData\\Local\\SonorReel',
+    );
+
+    expect(getDefaultDataDir('linux', {}, '/home/alice')).toBe(
+      '/home/alice/.local/share/sonorreel',
+    );
+    expect(serverGetDefaultDataDir('linux', {}, '/home/alice')).toBe(
+      '/home/alice/.local/share/sonorreel',
+    );
+    expect(getDefaultDataDir('linux', { XDG_DATA_HOME: '/srv/xdg' }, '/home/alice')).toBe(
+      '/srv/xdg/sonorreel',
+    );
+    expect(serverGetDefaultDataDir('linux', { XDG_DATA_HOME: '/srv/xdg' }, '/home/alice')).toBe(
+      '/srv/xdg/sonorreel',
+    );
+    expect(getDefaultDataDir('linux', { XDG_DATA_HOME: '~/custom-share' }, '/home/alice')).toBe(
+      '/home/alice/custom-share/sonorreel',
+    );
+    expect(serverGetDefaultDataDir('linux', { XDG_DATA_HOME: '~/custom-share' }, '/home/alice')).toBe(
+      '/home/alice/custom-share/sonorreel',
+    );
+
+    const prevDataDir = process.env.SONORREEL_DATA_DIR;
+    try {
+      delete process.env.SONORREEL_DATA_DIR;
+      expect(getDataDir()).toBe(serverGetDefaultDataDir());
+
+      process.env.SONORREEL_DATA_DIR = '   ';
+      expect(getDataDir()).toBe(serverGetDefaultDataDir());
+
+      process.env.SONORREEL_DATA_DIR = '/tmp/sonorreel-explicit';
+      expect(getDataDir()).toBe(path.resolve('/tmp/sonorreel-explicit'));
+
+      process.env.SONORREEL_DATA_DIR = '~/sonorreel-tilde-test';
+      expect(getDataDir()).toBe(path.resolve(path.join(os.homedir(), 'sonorreel-tilde-test')));
+    } finally {
+      if (prevDataDir === undefined) {
+        delete process.env.SONORREEL_DATA_DIR;
+      } else {
+        process.env.SONORREEL_DATA_DIR = prevDataDir;
+      }
+    }
+  });
 });
 
 describe('deployApp', () => {
@@ -734,8 +820,21 @@ describe('installApp / uninstallApp', () => {
       expect(fs.existsSync(execPath)).toBe(true);
       expect(fs.statSync(execPath).mode & 0o111).toBeTruthy();
       expect(fs.readFileSync(execPath, 'utf8')).toContain("'--app' '--detach'");
+      expect(fs.readFileSync(execPath, 'utf8')).toContain(
+        `LOG_FILE='${path.join(getDefaultDataDir('darwin'), 'server.log')}'`,
+      );
       expect(fs.existsSync(icnsPath)).toBe(true);
 
+      await uninstallApp(['--dest', appPath], { appRoot: REPO_ROOT });
+      expect(fs.existsSync(appPath)).toBe(false);
+
+      const customDataDir = path.join(tmp, 'custom-data');
+      await installApp(['--dest', appPath, '--port', '3210', '--data-dir', customDataDir], {
+        appRoot: REPO_ROOT,
+      });
+      expect(fs.readFileSync(execPath, 'utf8')).toContain(
+        `LOG_FILE='${path.join(customDataDir, 'server.log')}'`,
+      );
       await uninstallApp(['--dest', appPath], { appRoot: REPO_ROOT });
       expect(fs.existsSync(appPath)).toBe(false);
     } else if (process.platform === 'linux') {

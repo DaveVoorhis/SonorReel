@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import {
   MIN_NODE_MAJOR,
   checkNodeVersion,
+  expandHomeDir,
+  getDefaultDataDir,
   getRequiredBuildOutputs,
   isDirectExecution,
   parseDeployArgs,
@@ -193,8 +195,12 @@ export async function deployApp(argv = process.argv.slice(2), options = {}) {
     }
   }
 
+  const effectiveDataDir = dataDir ? path.resolve(expandHomeDir(dataDir)) : getDefaultDataDir();
   console.log(`\nSonorReel deployed to: ${destDir}`);
-  console.log(`  data/: ${hadDataDir ? 'preserved existing directory' : 'will be created on first launch'}`);
+  console.log(`  data dir: ${effectiveDataDir}`);
+  if (hadDataDir) {
+    console.log(`  data/:    preserved legacy directory untouched (${path.join(destDir, 'data')})`);
+  }
   console.log(
     `  .env:  ${hadEnvFile ? 'preserved existing file' : envCopied ? 'copied from source repository' : 'not copied (use --copy-env or copy .env.example)'}`,
   );
