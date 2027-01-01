@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileText,
+  FoldHorizontal,
   Mic,
   Pause,
   Play,
@@ -35,6 +36,8 @@ interface AudioTimelineProps {
   onSplitAtPlayhead: () => void;
   onSplitByShots: () => void;
   isSplittingByShots?: boolean;
+  onMergeWithNext: () => void;
+  isMergingScenes?: boolean;
   onDeleteScene: () => void;
   onOpenImportLyrics: () => void;
   onOpenTranscribe: () => void;
@@ -59,6 +62,8 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
   onSplitAtPlayhead,
   onSplitByShots,
   isSplittingByShots = false,
+  onMergeWithNext,
+  isMergingScenes = false,
   onDeleteScene,
   onOpenImportLyrics,
   onOpenTranscribe,
@@ -87,7 +92,12 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
   );
 
   const displayScenes = dragState ? dragState.draftScenes : project.scenes;
-  const selectedScene = project.scenes.find((s) => s.id === selectedSceneId) ?? null;
+  const selectedSceneIndex = project.scenes.findIndex((s) => s.id === selectedSceneId);
+  const selectedScene = selectedSceneIndex >= 0 ? project.scenes[selectedSceneIndex] : null;
+  const nextScene =
+    selectedSceneIndex >= 0 && selectedSceneIndex < project.scenes.length - 1
+      ? project.scenes[selectedSceneIndex + 1]
+      : null;
 
   const activeJobSceneIds = useMemo(() => {
     const set = new Set<string>();
@@ -368,7 +378,7 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
           <button
             type="button"
             onClick={onSplitByShots}
-            disabled={!selectedScene || selectedScene.shots.length < 2 || isSplittingByShots}
+            disabled={!selectedScene || selectedScene.shots.length < 2 || isSplittingByShots || isMergingScenes}
             title={
               selectedScene && selectedScene.shots.length >= 2
                 ? `Split "${selectedScene.title}" into ${selectedScene.shots.length} scenes (1 shot each)`
@@ -378,6 +388,21 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
           >
             <SquareSplitHorizontal className="h-3.5 w-3.5" />
             Split Shots
+          </button>
+
+          <button
+            type="button"
+            onClick={onMergeWithNext}
+            disabled={!selectedScene || !nextScene || isMergingScenes || isSplittingByShots}
+            title={
+              selectedScene && nextScene
+                ? `Combine "${selectedScene.title}" and "${nextScene.title}" into 1 scene (${selectedScene.shots.length + nextScene.shots.length} shots)`
+                : 'Select a scene with a following scene to combine into one scene'
+            }
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-[#2a3040] bg-[#1c202c] px-2.5 text-[11px] font-medium text-slate-200 transition hover:border-indigo-500/60 hover:text-indigo-200 disabled:opacity-40"
+          >
+            <FoldHorizontal className="h-3.5 w-3.5" />
+            Merge Next
           </button>
 
           <button

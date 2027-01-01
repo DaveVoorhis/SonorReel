@@ -958,4 +958,211 @@ describe('SonorReel API end-to-end (Mock Studio)', () => {
       .post(`/api/projects/${created.id}/scenes/does-not-exist/split-shots`)
       .expect(404);
   }, 90_000);
+
+  it('merges two adjacent scenes back into one multi-shot scene and preserves shots across subsequent edits', async () => {
+    const created = (
+      await request(app).post('/api/projects').send({ name: 'Merge Scenes Test' }).expect(201)
+    ).body as Project;
+
+    const putRes = await request(app)
+      .put(`/api/projects/${created.id}/scenes`)
+      .send({
+        scenes: [
+          {
+            id: 'sc-merge-rt',
+            title: 'Chorus',
+            startSec: 0,
+            endSec: 14,
+            lyrics: 'Soaring through the night',
+            description: 'Base chorus visual description',
+            mood: 'Electric blue',
+            cameraMove: 'orbit',
+            transitionIn: 'fade-from-black',
+            transitionDurationSec: 1.0,
+            transitionOut: 'fade-to-black',
+            transitionOutDurationSec: 0.9,
+            tierOverride: null,
+            assetIds: [],
+            continuityFromPrevious: false,
+          },
+        ],
+      })
+      .expect(200);
+    const [shot1, shot2] = (putRes.body as Project).scenes[0].shots;
+
+    const kf1 = (
+      await request(app)
+        .post(`/api/projects/${created.id}/shots/${shot1.id}/generate-keyframe`)
+        .expect(202)
+    ).body as Job;
+    const kf2 = (
+      await request(app)
+        .post(`/api/projects/${created.id}/shots/${shot2.id}/generate-keyframe`)
+        .expect(202)
+    ).body as Job;
+    const kfDone = await waitForJobs(created.id, [kf1.id, kf2.id], 60_000);
+    for (const j of kfDone) expect(j.status, j.error).toBe('completed');
+
+    await request(app)
+      .patch(`/api/projects/${created.id}/shots/${shot2.id}`)
+      .send({
+        promptOverride: 'Close-up on rain droplets',
+        continuityMode: 'last-frame',
+      })
+      .expect(200);
+
+    // Split then merge back.
+    const splitProj = (
+      await request(app)
+        .post(`/api/projects/${created.id}/scenes/sc-merge-rt/split-shots`)
+        .expect(200)
+    ).body as Project;
+    expect(splitProj.scenes).toHaveLength(2);
+    const [part1, part2] = splitProj.scenes;
+
+    // Stale nextSceneId returns 409; last scene returns 400; unknown scene returns 404.
+    await request(app)
+      .post(`/api/projects/${created.id}/scenes/${part1.id}/merge-next`)
+      .send({ nextSceneId: 'wrong-id' })
+      .expect(409);
+    await request(app)
+      .post(`/api/projects/${created.id}/scenes/${part2.id}/merge-next`)
+      .expect(400);
+    await request(app)
+      .post(`/api/projects/${created.id}/scenes/does-not-exist/merge-next`)
+      .expect(404);
+
+    const mergeRes = await request(app)
+      .post(`/api/projects/${created.id}/scenes/${part1.id}/merge-next`)
+      .send({ nextSceneId: part2.id })
+      .expect(200);
+    const mergedProj = mergeRes.body as Project;
+    expect(mergedProj.scenes).toHaveLength(1);
+    const merged = mergedProj.scenes[0];
+    expect(merged.id).toBe('sc-merge-rt');
+    expect(merged.title).toBe('Chorus');
+    expect(merged.lyrics).toBe('Soaring through the night');
+    expect(merged.description).toBe('Base chorus visual description');
+    expect(merged.transitionIn).toBe('fade-from-black');
+    expect(merged.transitionDurationSec).toBe(1.0);
+    expect(merged.transitionOut).toBe('fade-to-black');
+    expect(merged.transitionOutDurationSec).toBe(0.9);
+    expect(merged.shots).toHaveLength(2);
+    expect(merged.shots[0].id).toBe(shot1.id);
+    expect(merged.shots[1].id).toBe(shot2.id);
+    expect(merged.shots[1].promptOverride).toBe('Close-up on rain droplets');
+    expect(merged.shots[1].continuityMode).toBe('last-frame');
+    expect(
+      fs.existsSync(
+        resolveMediaFile(created.id, 'keyframes', merged.shots[0].keyframeTakes[0].filename),
+      ),
+    ).toBe(true);
+    expect(
+      fs.existsSync(
+        resolveMediaFile(created.id, 'keyframes', merged.shots[1].keyframeTakes[0].filename),
+      ),
+    ).toBe(true);
+
+    // Merging two 4s scenes produces an 8s 2-shot scene that survives PUT edits,
+    // and transitionOut is cleared when merging two non-last scenes.
+    const threeScenesProj = (
+      await request(app)
+        .put(`/api/projects/${created.id}/scenes`)
+        .send({
+          scenes: [
+            {
+              id: 's4-1',
+              title: 'Shot A',
+              startSec: 0,
+              endSec: 4,
+              lyrics: 'Line A',
+              description: 'Desc A',
+              mood: 'Warm',
+              cameraMove: 'static',
+              transitionIn: 'cut',
+              transitionDurationSec: 0,
+              transitionOut: 'none',
+              transitionOutDurationSec: 0,
+              tierOverride: null,
+              assetIds: [],
+              continuityFromPrevious: false,
+            },
+            {
+              id: 's4-2',
+              title: 'Shot B',
+              startSec: 4,
+              endSec: 8,
+              lyrics: 'Line B',
+              description: 'Desc B',
+              mood: 'Cool',
+              cameraMove: 'static',
+              transitionIn: 'crossfade',
+              transitionDurationSec: 0.5,
+              transitionOut: 'fade-to-white',
+              transitionOutDurationSec: 0.7,
+              tierOverride: null,
+              assetIds: [],
+              continuityFromPrevious: false,
+            },
+            {
+              id: 's4-3',
+              title: 'Outro',
+              startSec: 8,
+              endSec: 12,
+              lyrics: 'Line C',
+              description: 'Desc C',
+              mood: 'Calm',
+              cameraMove: 'static',
+              transitionIn: 'cut',
+              transitionDurationSec: 0,
+              transitionOut: 'fade-to-black',
+              transitionOutDurationSec: 0.8,
+              tierOverride: null,
+              assetIds: [],
+              continuityFromPrevious: false,
+            },
+          ],
+        })
+        .expect(200)
+    ).body as Project;
+
+    const mergedShort = (
+      await request(app)
+        .post(`/api/projects/${created.id}/scenes/s4-1/merge-next`)
+        .send({ nextSceneId: threeScenesProj.scenes[1].id })
+        .expect(200)
+    ).body as Project;
+    expect(mergedShort.scenes).toHaveLength(2);
+    expect(mergedShort.scenes[0].startSec).toBe(0);
+    expect(mergedShort.scenes[0].endSec).toBe(8);
+    expect(mergedShort.scenes[0].transitionOut).toBe('none');
+    expect(mergedShort.scenes[0].transitionOutDurationSec).toBe(0);
+    expect(mergedShort.scenes[0].shots).toHaveLength(2);
+    const [combinedS1, combinedS2] = mergedShort.scenes[0].shots;
+    expect(combinedS1.targetDurationSec).toBe(4);
+    expect(combinedS2.targetDurationSec).toBe(4);
+    expect(combinedS2.promptOverride).toBe('Desc B');
+
+    // Subsequent PUT edit (e.g. changing title/lyrics) preserves both shots.
+    const editedProj = (
+      await request(app)
+        .put(`/api/projects/${created.id}/scenes`)
+        .send({
+          scenes: [
+            {
+              ...mergedShort.scenes[0],
+              title: 'Combined A+B',
+              lyrics: 'Updated lyrics',
+            },
+            mergedShort.scenes[1],
+          ],
+        })
+        .expect(200)
+    ).body as Project;
+    expect(editedProj.scenes[0].shots).toHaveLength(2);
+    expect(editedProj.scenes[0].shots[0].id).toBe(combinedS1.id);
+    expect(editedProj.scenes[0].shots[1].id).toBe(combinedS2.id);
+    expect(editedProj.scenes[0].shots[0].targetDurationSec).toBe(4);
+    expect(editedProj.scenes[0].shots[1].targetDurationSec).toBe(4);
+  }, 90_000);
 });

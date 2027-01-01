@@ -103,6 +103,38 @@ export function planShotSlots(sceneDurationSec: number, opts: PlanShotOptions): 
   return slots;
 }
 
+function adjustDurationsToTotal(durations: number[], totalDuration: number): number[] | null {
+  const n = durations.length;
+  if (n === 0) return null;
+  if (totalDuration < n * 0.5 - 0.001 || totalDuration > n * 8 + 0.001) {
+    return null;
+  }
+
+  const adjusted = durations.map((d) =>
+    roundToMs(Math.min(8, Math.max(0.5, Number.isFinite(d) ? d : 0.5))),
+  );
+  let remaining = roundToMs(totalDuration - adjusted.reduce((a, b) => a + b, 0));
+
+  for (let i = n - 1; i >= 0 && Math.abs(remaining) > 0.0005; i--) {
+    if (remaining > 0) {
+      const room = roundToMs(8 - adjusted[i]);
+      const delta = Math.min(room, remaining);
+      adjusted[i] = roundToMs(adjusted[i] + delta);
+      remaining = roundToMs(remaining - delta);
+    } else {
+      const room = roundToMs(adjusted[i] - 0.5);
+      const delta = Math.min(room, -remaining);
+      adjusted[i] = roundToMs(adjusted[i] - delta);
+      remaining = roundToMs(remaining + delta);
+    }
+  }
+
+  if (Math.abs(remaining) > 0.002) {
+    return null;
+  }
+  return adjusted;
+}
+
 /**
  * Reconciles a scene's shots with its current duration and project settings.
  * Preserves existing shots and their generated takes whenever possible, marking
@@ -118,12 +150,35 @@ export function reconcileSceneShots(
   const hasReferenceImages = availableAssets
     ? scene.assetIds.some((id) => Boolean(availableAssets.find((a) => a.id === id)?.filename))
     : scene.assetIds.length > 0;
-  const slots = planShotSlots(duration, {
-    resolution: styleBible.defaultResolution,
-    hasReferenceImages,
-  });
+  const lockTo8s = styleBible.defaultResolution !== '720p' || hasReferenceImages;
 
   const existing = scene.shots ?? [];
+  const allValidDurations =
+    existing.length > 0 &&
+    existing.every(
+      (sh) =>
+        Number.isFinite(sh.targetDurationSec) &&
+        sh.targetDurationSec >= 0.5 - 0.001 &&
+        sh.targetDurationSec <= 8.001,
+    );
+  const existingSum = existing.reduce((sum, sh) => sum + sh.targetDurationSec, 0);
+  const preservedDurations =
+    allValidDurations && Math.abs(existingSum - duration) <= 0.05
+      ? adjustDurationsToTotal(
+          existing.map((sh) => sh.targetDurationSec),
+          duration,
+        )
+      : null;
+
+  const slots: ShotSlot[] = preservedDurations
+    ? preservedDurations.map((targetDurationSec) => ({
+        targetDurationSec,
+        requestDurationSec: pickRequestDuration(targetDurationSec, lockTo8s),
+      }))
+    : planShotSlots(duration, {
+        resolution: styleBible.defaultResolution,
+        hasReferenceImages,
+      });
 
   return slots.map((slot, index) => {
     const prev = existing[index];
@@ -155,6 +210,182 @@ export function reconcileSceneShots(
       lipSyncMode: 'none',
     };
   });
+}
+
+const PART_SUFFIX_RE = /\s*\(Part\s+\d+\)\s*$/i;
+
+function mergeSceneTitles(firstTitle: string, secondTitle: string): string {
+  const t1 = firstTitle.trim();
+  const t2 = secondTitle.trim();
+  if (!t1) return t2;
+  if (!t2) return t1;
+  const base1 = t1.replace(PART_SUFFIX_RE, '').trim();
+  const base2 = t2.replace(PART_SUFFIX_RE, '').trim();
+  if (base1 && base1 === base2) {
+    return base1;
+  }
+  return t1;
+}
+
+function mergeSceneLyrics(firstLyrics: string, secondLyrics: string): string {
+  const t1 = firstLyrics.trim();
+  const t2 = secondLyrics.trim();
+  if (!t1 && !t2) return '';
+  if (!t1) return secondLyrics;
+  if (!t2) return firstLyrics;
+  if (t1 === t2) return firstLyrics;
+  return `${t1}\n${t2}`;
+}
+
+function combineAssetIds(
+  firstIds: string[],
+  secondIds: string[],
+  availableAssets?: AssetRef[],
+): string[] {
+  const raw = [...firstIds, ...secondIds];
+  if (!availableAssets) {
+    const seen = new Set<string>();
+    const kept: string[] = [];
+    for (const id of raw) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      kept.push(id);
+    }
+    return kept;
+  }
+
+  const byId = new Map(availableAssets.map((a) => [a.id, a]));
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  let imageCount = 0;
+  for (const id of raw) {
+    if (seen.has(id)) continue;
+    const asset = byId.get(id);
+    if (!asset) continue;
+    if (asset.filename) {
+      if (imageCount >= 3) continue;
+      imageCount += 1;
+    }
+    seen.add(id);
+    kept.push(id);
+    if (kept.length >= 8) break;
+  }
+  return kept;
+}
+
+/**
+ * Merges two adjacent scenes into a single scene combining all shots from both,
+ * preserving shot IDs, generated takes, continuity, prompt overrides, and transitions.
+ */
+export function mergeAdjacentScenes(
+  first: Scene,
+  second: Scene,
+  styleBible: StyleBible,
+  makeShotId: () => string,
+  availableAssets?: AssetRef[],
+): Scene {
+  const firstShots =
+    (first.shots?.length ?? 0) > 0
+      ? first.shots
+      : reconcileSceneShots(first, styleBible, makeShotId, availableAssets);
+  const secondShots =
+    (second.shots?.length ?? 0) > 0
+      ? second.shots
+      : reconcileSceneShots(second, styleBible, makeShotId, availableAssets);
+
+  const startSec = roundToCentisec(Math.max(0, Math.min(first.startSec, second.startSec)));
+  const endSec = roundToCentisec(Math.max(startSec + 0.5, first.endSec, second.endSec));
+  const mergedDuration = roundToMs(endSec - startSec);
+
+  const firstDesc = first.description.trim();
+  const secondDesc = second.description.trim();
+  const description = firstDesc ? first.description : second.description;
+  const mergedDescTrim = description.trim();
+  const mood = first.mood.trim() ? first.mood : second.mood;
+  const transitionOut = second.transitionOut ?? 'none';
+  const transitionOutDurationSec =
+    transitionOut !== 'none' ? (second.transitionOutDurationSec ?? 0) : 0;
+  const assetIds = combineAssetIds(first.assetIds ?? [], second.assetIds ?? [], availableAssets);
+
+  const preservedFirstShots: Shot[] = firstShots.map((shot) => ({
+    ...shot,
+    keyframeTakes: [...shot.keyframeTakes],
+    clipTakes: [...shot.clipTakes],
+  }));
+
+  const preservedSecondShots: Shot[] = secondShots.map((shot, j) => {
+    const trimmedOverride = shot.promptOverride?.trim();
+    const promptOverride = trimmedOverride
+      ? trimmedOverride
+      : secondDesc && secondDesc !== mergedDescTrim
+        ? secondDesc
+        : undefined;
+    const continuityMode =
+      j === 0
+        ? second.continuityFromPrevious || shot.continuityMode === 'last-frame'
+          ? 'last-frame'
+          : 'independent'
+        : shot.continuityMode;
+
+    return {
+      ...shot,
+      keyframeTakes: [...shot.keyframeTakes],
+      clipTakes: [...shot.clipTakes],
+      promptOverride,
+      continuityMode,
+    };
+  });
+
+  let combinedShots: Shot[] = [...preservedFirstShots, ...preservedSecondShots].map(
+    (shot, index) => ({
+      ...shot,
+      index,
+    }),
+  );
+
+  const rawSum = combinedShots.reduce((sum, sh) => sum + sh.targetDurationSec, 0);
+  if (Math.abs(rawSum - mergedDuration) > 0.05 && rawSum > 0) {
+    const scaled = combinedShots.map((sh) => (sh.targetDurationSec / rawSum) * mergedDuration);
+    const adjusted = adjustDurationsToTotal(scaled, mergedDuration);
+    if (adjusted) {
+      combinedShots = combinedShots.map((sh, i) => {
+        const oldDur = sh.targetDurationSec;
+        const newDur = adjusted[i];
+        return {
+          ...sh,
+          targetDurationSec: newDur,
+          stale:
+            sh.clipTakes.length > 0
+              ? Boolean(sh.stale || Math.abs(oldDur - newDur) > 0.05)
+              : false,
+        };
+      });
+    }
+  }
+
+  const mergedScene: Scene = {
+    id: first.id,
+    title: mergeSceneTitles(first.title, second.title),
+    startSec,
+    endSec,
+    lyrics: mergeSceneLyrics(first.lyrics, second.lyrics),
+    description,
+    mood,
+    cameraMove: first.cameraMove,
+    transitionIn: first.transitionIn,
+    transitionDurationSec: first.transitionDurationSec,
+    transitionOut,
+    transitionOutDurationSec,
+    tierOverride: first.tierOverride ?? null,
+    assetIds,
+    continuityFromPrevious: first.continuityFromPrevious,
+    shots: combinedShots,
+  };
+
+  return {
+    ...mergedScene,
+    shots: reconcileSceneShots(mergedScene, styleBible, makeShotId, availableAssets),
+  };
 }
 
 /**

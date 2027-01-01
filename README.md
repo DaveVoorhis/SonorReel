@@ -270,7 +270,7 @@ To transcribe vocals offline at `$0`:
 
 ## Key Features
 
-- **Audio Timeline & Waveform Studio**: Upload audio tracks (`MP3`, `WAV`, `FLAC`, `M4A`, `MP4`, `OGG`, `OPUS`, `AAC`, `MOV`, `WEBM`, `MKV`, `AIF`/`AIFF`, up to 150 MB), generate FFmpeg waveform peaks, scrub and play audio, loop individual scenes, and split scenes at the playhead or by shots.
+- **Audio Timeline & Waveform Studio**: Upload audio tracks (`MP3`, `WAV`, `FLAC`, `M4A`, `MP4`, `OGG`, `OPUS`, `AAC`, `MOV`, `WEBM`, `MKV`, `AIF`/`AIFF`, up to 150 MB), generate FFmpeg waveform peaks, scrub and play audio, loop individual scenes, split scenes at the playhead or by shots, and merge two adjacent scenes while combining their shots.
 - **Lyrics Import & Audio Transcription**: Import `.lrc` or plain lyrics, or transcribe audio into timed scenes and visual prompts using either:
   - **Local Whisper (`whisper-cli`)** with an in-app GGML model manager (`tiny`, `base`, `small`, `large-v3-turbo-q5_0` [recommended], `medium`, `large-v3-turbo`) downloaded into `<data-dir>/models/`.
   - **Gemini Audio** using either your configured Gemini API key or Vertex AI Project ID with ADC.

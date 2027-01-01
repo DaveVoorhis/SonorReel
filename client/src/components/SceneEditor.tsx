@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Film,
+  FoldHorizontal,
   Globe,
   Image as ImageIcon,
   Loader2,
@@ -86,6 +87,8 @@ interface SceneEditorProps {
   onEnhanceScene: (sceneId: string) => Promise<string | null>;
   onSplitByShots: () => void;
   isSplittingByShots?: boolean;
+  onMergeWithNext: () => void;
+  isMergingScenes?: boolean;
   onGenerateKeyframe: (shotId: string) => void;
   onGenerateClip: (shotId: string) => void;
   onSelectTake: (shotId: string, kind: 'keyframe' | 'clip', takeId: string) => void;
@@ -110,6 +113,8 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
   onEnhanceScene,
   onSplitByShots,
   isSplittingByShots = false,
+  onMergeWithNext,
+  isMergingScenes = false,
   onGenerateKeyframe,
   onGenerateClip,
   onSelectTake,
@@ -268,6 +273,11 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
       setEnhancing(false);
     }
   };
+
+  const nextScene =
+    sceneIndex >= 0 && sceneIndex < project.scenes.length - 1
+      ? project.scenes[sceneIndex + 1]
+      : null;
 
   return (
     <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
@@ -626,7 +636,7 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
       {/* Shots Strip */}
       <div className="flex flex-col gap-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
               Planned Shots ({scene.shots.length})
             </h3>
@@ -634,7 +644,7 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
               <button
                 type="button"
                 onClick={onSplitByShots}
-                disabled={isSplittingByShots}
+                disabled={isSplittingByShots || isMergingScenes}
                 title={`Split this scene into ${scene.shots.length} separate scenes (1 shot each), preserving existing takes`}
                 className="inline-flex h-6 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
               >
@@ -644,6 +654,22 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
                   <SquareSplitHorizontal className="h-3 w-3" />
                 )}
                 Split into {scene.shots.length} Scenes
+              </button>
+            )}
+            {nextScene && (
+              <button
+                type="button"
+                onClick={onMergeWithNext}
+                disabled={isMergingScenes || isSplittingByShots}
+                title={`Combine "${scene.title}" and "${nextScene.title}" into 1 scene (${scene.shots.length + nextScene.shots.length} shots), preserving existing takes`}
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/25 disabled:opacity-50"
+              >
+                {isMergingScenes ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <FoldHorizontal className="h-3 w-3" />
+                )}
+                Merge with Scene {sceneIndex + 2}
               </button>
             )}
           </div>

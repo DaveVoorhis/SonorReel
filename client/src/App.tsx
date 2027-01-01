@@ -59,6 +59,7 @@ export function App() {
   const [showTranscribeModal, setShowTranscribeModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [isSplittingByShots, setIsSplittingByShots] = useState(false);
+  const [isMergingScenes, setIsMergingScenes] = useState(false);
   const [toast, setToast] = useState<{ kind: 'error' | 'info'; message: string } | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -67,6 +68,7 @@ export function App() {
   const selectedShotIdRef = useRef<string | null>(selectedShotId);
   selectedShotIdRef.current = selectedShotId;
   const splittingByShotsRef = useRef(false);
+  const mergingScenesRef = useRef(false);
   const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const pendingSavesRef = useRef(0);
   const flushDraftRef = useRef<(() => Promise<void>) | null>(null);
@@ -342,7 +344,7 @@ export function App() {
 
   const handleSplitSceneByShots = useCallback(
     async (sceneId?: string) => {
-      if (splittingByShotsRef.current) return;
+      if (splittingByShotsRef.current || mergingScenesRef.current) return;
       splittingByShotsRef.current = true;
       setIsSplittingByShots(true);
       try {
@@ -372,6 +374,47 @@ export function App() {
       } finally {
         splittingByShotsRef.current = false;
         setIsSplittingByShots(false);
+      }
+    },
+    [flushPendingSaves, selectedSceneId, enqueueSave, refreshProjectsList, showInfo, showError],
+  );
+
+  const handleMergeWithNextScene = useCallback(
+    async (sceneId?: string) => {
+      if (mergingScenesRef.current || splittingByShotsRef.current) return;
+      mergingScenesRef.current = true;
+      setIsMergingScenes(true);
+      try {
+        await flushPendingSaves();
+        const current = activeProjectRef.current;
+        const targetId = sceneId ?? selectedSceneId ?? current?.scenes[0]?.id;
+        if (!current || !targetId) return;
+        const idx = current.scenes.findIndex((s) => s.id === targetId);
+        if (idx < 0) return;
+        if (idx >= current.scenes.length - 1) {
+          showInfo('Select a scene with a following scene to merge into one scene.');
+          return;
+        }
+        const first = current.scenes[idx];
+        const second = current.scenes[idx + 1];
+        await enqueueSave(async () => {
+          try {
+            const updated = await api.mergeSceneWithNext(current.id, first.id, second.id);
+            activeProjectRef.current = updated;
+            setActiveProject(updated);
+            setSelectedSceneId(first.id);
+            void refreshProjectsList();
+            const merged = updated.scenes.find((s) => s.id === first.id);
+            showInfo(
+              `Merged "${first.title || 'Scene'}" and "${second.title || 'Scene'}" into 1 scene (${merged?.shots.length ?? first.shots.length + second.shots.length} shots).`,
+            );
+          } catch (err) {
+            showError(err);
+          }
+        });
+      } finally {
+        mergingScenesRef.current = false;
+        setIsMergingScenes(false);
       }
     },
     [flushPendingSaves, selectedSceneId, enqueueSave, refreshProjectsList, showInfo, showError],
@@ -696,6 +739,8 @@ export function App() {
             onSplitAtPlayhead={handleSplitAtPlayhead}
             onSplitByShots={() => void handleSplitSceneByShots()}
             isSplittingByShots={isSplittingByShots}
+            onMergeWithNext={() => void handleMergeWithNextScene()}
+            isMergingScenes={isMergingScenes}
             onDeleteScene={handleDeleteScene}
             onOpenImportLyrics={() => setShowImportModal(true)}
             onOpenTranscribe={() => setShowTranscribeModal(true)}
@@ -732,6 +777,8 @@ export function App() {
                   onEnhanceScene={handleEnhanceScene}
                   onSplitByShots={() => void handleSplitSceneByShots(selectedScene.id)}
                   isSplittingByShots={isSplittingByShots}
+                  onMergeWithNext={() => void handleMergeWithNextScene(selectedScene.id)}
+                  isMergingScenes={isMergingScenes}
                   onGenerateKeyframe={(shotId) => {
                     setSelectedShotId(shotId);
                     void flushPendingSaves().then(() => {

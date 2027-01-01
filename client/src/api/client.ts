@@ -311,6 +311,19 @@ export const api = {
       `/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}/split-shots`,
       { method: 'POST' },
     ),
+  mergeSceneWithNext: (projectId: string, sceneId: string, nextSceneId?: string) =>
+    requestJson<Project>(
+      `/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}/merge-next`,
+      {
+        method: 'POST',
+        ...(nextSceneId
+          ? {
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ nextSceneId }),
+            }
+          : {}),
+      },
+    ),
   importLyrics: (projectId: string, mode: 'lrc' | 'plain', text: string) =>
     requestJson<Project>(`/api/projects/${encodeURIComponent(projectId)}/scenes/import-lyrics`, {
       method: 'POST',

@@ -8,6 +8,7 @@ import { z } from 'zod';
 import {
   buildScenesFromLrc,
   buildScenesFromPlainLyrics,
+  mergeAdjacentScenes,
   mergeAvailableAssets,
   parseLrc,
   reconcileSceneShots,
@@ -1141,6 +1142,48 @@ export function createApp(options?: CreateAppOptions): express.Express {
     }
 
     project.scenes.splice(sceneIdx, 1, ...splitScenes);
+    const saved = saveProject(project);
+    jobManager.notifyProjectUpdated(saved);
+    res.json(saved);
+  });
+
+  app.post('/api/projects/:id/scenes/:sceneId/merge-next', (req, res) => {
+    const project = getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+
+    const sceneIdx = project.scenes.findIndex((s) => s.id === req.params.sceneId);
+    if (sceneIdx < 0) return res.status(404).json({ error: 'Scene not found' });
+
+    if (sceneIdx >= project.scenes.length - 1) {
+      return res.status(400).json({ error: 'Scene has no following scene to merge with.' });
+    }
+
+    if (
+      typeof req.body?.nextSceneId === 'string' &&
+      req.body.nextSceneId &&
+      project.scenes[sceneIdx + 1].id !== req.body.nextSceneId
+    ) {
+      return res.status(409).json({ error: 'Adjacent scene changed; please refresh and try again.' });
+    }
+
+    const availableAssets = mergeAvailableAssets(project.assets, listSharedAssets());
+    let mergedScene = mergeAdjacentScenes(
+      project.scenes[sceneIdx],
+      project.scenes[sceneIdx + 1],
+      project.styleBible,
+      () => nanoid(8),
+      availableAssets,
+    );
+
+    if (sceneIdx + 1 !== project.scenes.length - 1) {
+      mergedScene = {
+        ...mergedScene,
+        transitionOut: 'none',
+        transitionOutDurationSec: 0,
+      };
+    }
+
+    project.scenes.splice(sceneIdx, 2, mergedScene);
     const saved = saveProject(project);
     jobManager.notifyProjectUpdated(saved);
     res.json(saved);
