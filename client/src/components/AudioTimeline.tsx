@@ -22,6 +22,7 @@ interface AudioTimelineProps {
   project: Project;
   peaks: AudioPeaks | null;
   selectedSceneId: string | null;
+  playingSceneId?: string | null;
   playheadSec: number;
   isPlaying: boolean;
   loopScene: boolean;
@@ -48,6 +49,7 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
   project,
   peaks,
   selectedSceneId,
+  playingSceneId = null,
   playheadSec,
   isPlaying,
   loopScene,
@@ -230,13 +232,30 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
     };
   }, [dragState, totalDuration, onCommitScenes]);
 
+  useEffect(() => {
+    if (!isPlaying || zoom <= 1) return;
+    const container = scrollContainerRef.current;
+    const track = trackRef.current;
+    if (!container || !track || totalDuration <= 0) return;
+
+    const px = (playheadSec / totalDuration) * track.clientWidth;
+    const viewLeft = container.scrollLeft;
+    const viewRight = viewLeft + container.clientWidth - 24;
+    if (px < viewLeft || px > viewRight) {
+      container.scrollTo({
+        left: Math.max(0, px - container.clientWidth * 0.25),
+        behavior: 'smooth',
+      });
+    }
+  }, [isPlaying, playheadSec, totalDuration, zoom]);
+
   const handleWaveformClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     onSeek(frac * totalDuration);
   };
 
-  const sceneStatusStyle = (scene: Scene, isSelected: boolean): string => {
+  const sceneStatusStyle = (scene: Scene, isSelected: boolean, isPlayingScene = false): string => {
     const isBusy = activeJobSceneIds.has(scene.id);
     const totalShots = scene.shots.length;
     const readyClips = scene.shots.filter(
@@ -258,7 +277,13 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
     else if (totalShots > 0 && readyClips === totalShots) base = 'bg-emerald-950/55 border-emerald-500/50';
     else if (totalShots > 0 && readyKfs === totalShots) base = 'bg-amber-950/45 border-amber-500/45';
 
-    return `${base} ${isSelected ? 'ring-2 ring-amber-400/90 border-amber-400 z-10' : 'hover:border-slate-400'}`;
+    return `${base} ${
+      isSelected
+        ? 'ring-2 ring-amber-400/90 border-amber-400 z-10'
+        : isPlayingScene
+          ? 'ring-1 ring-sky-400/80 border-sky-400/70 z-10'
+          : 'hover:border-slate-400'
+    }`;
   };
 
   return (
@@ -489,7 +514,7 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
                       onSeek(scene.startSec);
                     }}
                     style={{ left: `${leftPct}%`, width: `calc(${widthPct}% - 2px)` }}
-                    className={`absolute top-0 flex h-full flex-col justify-between overflow-hidden rounded-lg border px-2 py-1 text-left transition ${sceneStatusStyle(scene, isSelected)}`}
+                    className={`absolute top-0 flex h-full flex-col justify-between overflow-hidden rounded-lg border px-2 py-1 text-left transition ${sceneStatusStyle(scene, isSelected, scene.id === playingSceneId)}`}
                   >
                     <div className="flex w-full items-center justify-between gap-1">
                       <span className="truncate text-[11px] font-semibold text-slate-100">

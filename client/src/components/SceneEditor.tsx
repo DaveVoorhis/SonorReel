@@ -82,6 +82,7 @@ interface SceneEditorProps {
   cooldownRemainingSec?: number;
   cooldownReason?: string;
   flushDraftRef?: React.RefObject<(() => Promise<void>) | null>;
+  isEditingDraftRef?: React.RefObject<(() => boolean) | null>;
   onSelectShot: (shotId: string) => void;
   onUpdateScene: (scene: Scene) => void | Promise<void>;
   onEnhanceScene: (sceneId: string) => Promise<string | null>;
@@ -108,6 +109,7 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
   cooldownRemainingSec = 0,
   cooldownReason,
   flushDraftRef,
+  isEditingDraftRef,
   onSelectShot,
   onUpdateScene,
   onEnhanceScene,
@@ -137,6 +139,9 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
   const [enhancing, setEnhancing] = useState(false);
   const [expandedPromptShotId, setExpandedPromptShotId] = useState<string | null>(null);
   const [zoomedField, setZoomedField] = useState<SceneTextField | null>(null);
+  const editorRootRef = useRef<HTMLDivElement | null>(null);
+  const zoomedFieldRef = useRef<SceneTextField | null>(zoomedField);
+  zoomedFieldRef.current = zoomedField;
 
   useEffect(() => {
     if (scene.id !== draftRef.current.id) {
@@ -222,6 +227,30 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
     };
   }, [flushDraftRef]);
 
+  useEffect(() => {
+    if (!isEditingDraftRef) return;
+    const fn = () => {
+      if (dirtyFieldsRef.current.size > 0) return true;
+      if (Object.keys(shotOverrideDraftsRef.current).length > 0) return true;
+      if (zoomedFieldRef.current !== null) return true;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && editorRootRef.current?.contains(active)) {
+        if (active.isContentEditable) return true;
+        if (active.tagName === 'TEXTAREA' || active.tagName === 'SELECT') return true;
+        if (active.tagName === 'INPUT' && (active as HTMLInputElement).type !== 'checkbox') {
+          return true;
+        }
+      }
+      return false;
+    };
+    isEditingDraftRef.current = fn;
+    return () => {
+      if (isEditingDraftRef.current === fn) {
+        isEditingDraftRef.current = null;
+      }
+    };
+  }, [isEditingDraftRef]);
+
   const commitField = async (field: SceneTextField, value: string) => {
     const next: Scene = { ...draftRef.current, [field]: value };
     await commit(next);
@@ -280,7 +309,7 @@ export const SceneEditor: React.FC<SceneEditorProps> = ({
       : null;
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
+    <div ref={editorRootRef} className="flex h-full flex-col gap-4 overflow-y-auto p-4">
       {/* Scene header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">

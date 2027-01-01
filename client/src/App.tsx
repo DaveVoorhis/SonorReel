@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Clapperboard, Film, Layers, Palette, Plus } from 'lucide-react';
 import {
   estimateProjectCost,
+  hasAnyGeneratedKeyframes,
   resolveCurrencyRate,
+  resolvePlaybackPosition,
   type AssembleOptions,
   type AssetRef,
   type AssetScope,
@@ -52,6 +54,7 @@ export function App() {
   const [playheadSec, setPlayheadSec] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [loopScene, setLoopScene] = useState(false);
+  const [isSyncedClipPreview, setIsSyncedClipPreview] = useState(false);
 
   const [showNewModal, setShowNewModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -65,8 +68,14 @@ export function App() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeProjectRef = useRef<Project | null>(activeProject);
   activeProjectRef.current = activeProject;
+  const selectedSceneIdRef = useRef<string | null>(selectedSceneId);
+  selectedSceneIdRef.current = selectedSceneId;
   const selectedShotIdRef = useRef<string | null>(selectedShotId);
   selectedShotIdRef.current = selectedShotId;
+  const loopSceneRef = useRef(loopScene);
+  loopSceneRef.current = loopScene;
+  const syncedClipPreviewRef = useRef(false);
+  const isEditingDraftRef = useRef<(() => boolean) | null>(null);
   const splittingByShotsRef = useRef(false);
   const mergingScenesRef = useRef(false);
   const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -106,6 +115,12 @@ export function App() {
   const loadProject = useCallback(async (id: string) => {
     try {
       const [proj, jobList] = await Promise.all([api.getProject(id), api.listJobs(id)]);
+      if (activeProjectRef.current?.id !== proj.id) {
+        setPlayheadSec(0);
+        setIsPlaying(false);
+        syncedClipPreviewRef.current = false;
+        setIsSyncedClipPreview(false);
+      }
       setActiveProject(proj);
       setJobs(jobList);
       setSelectedSceneId((prev) =>
@@ -225,6 +240,14 @@ export function App() {
     () => activeProject?.scenes.find((s) => s.id === selectedSceneId) ?? activeProject?.scenes[0] ?? null,
     [activeProject, selectedSceneId],
   );
+  const selectedSceneRef = useRef<Scene | null>(selectedScene);
+  selectedSceneRef.current = selectedScene;
+  const hasAnyKeyframes = useMemo(
+    () => (activeProject ? hasAnyGeneratedKeyframes(activeProject.scenes) : false),
+    [activeProject],
+  );
+  const hasAnyKeyframesRef = useRef(hasAnyKeyframes);
+  hasAnyKeyframesRef.current = hasAnyKeyframes;
 
   useEffect(() => {
     if (!selectedScene) {
@@ -241,33 +264,193 @@ export function App() {
     [selectedScene, selectedShotId],
   );
 
-  // Audio playback events & scene looping
+  const handleSyncedClipPreviewChange = useCallback((active: boolean) => {
+    syncedClipPreviewRef.current = active;
+    setIsSyncedClipPreview(active);
+  }, []);
+
+  const syncSelectionToPlayback = useCallback((timeSec: number) => {
+    const project = activeProjectRef.current;
+    if (!project || syncedClipPreviewRef.current || !hasAnyKeyframesRef.current) return;
+
+    const isLooping = loopSceneRef.current;
+    const currentSelectedScene = selectedSceneRef.current;
+    const constrainedSceneId =
+      isLooping && currentSelectedScene && timeSec >= currentSelectedScene.startSec
+        ? currentSelectedScene.id
+        : null;
+    const target = resolvePlaybackPosition(project.scenes, timeSec, { constrainedSceneId });
+    if (!target) return;
+
+    const isEditing = isEditingDraftRef.current?.() ?? false;
+    if (isEditing) return;
+
+    if (!isLooping && target.scene.id !== selectedSceneIdRef.current) {
+      selectedSceneIdRef.current = target.scene.id;
+      setSelectedSceneId(target.scene.id);
+    }
+
+    const activeSceneId = isLooping ? currentSelectedScene?.id : target.scene.id;
+    if (
+      target.shot &&
+      target.scene.id === activeSceneId &&
+      target.shot.id !== selectedShotIdRef.current
+    ) {
+      selectedShotIdRef.current = target.shot.id;
+      setSelectedShotId(target.shot.id);
+    }
+  }, []);
+
+  // Audio playback events, scene looping & keyframe-synced progression
   useEffect(() => {
+    if (activeTab !== 'timeline') {
+      setIsPlaying(false);
+      syncedClipPreviewRef.current = false;
+      setIsSyncedClipPreview(false);
+      return;
+    }
     const audio = audioRef.current;
     if (!audio) return;
 
-    const onTimeUpdate = () => {
-      const t = audio.currentTime;
-      setPlayheadSec(t);
-      if (loopScene && selectedScene && t >= selectedScene.endSec) {
-        audio.currentTime = selectedScene.startSec;
+    let rafId: number | null = null;
+    let lastUiUpdateMs = 0;
+    let lastTargetKey = '';
+
+    const stopRaf = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
       }
     };
-    const onPlay = () => setIsPlaying(true);
-    const onPause = () => setIsPlaying(false);
-    const onEnded = () => setIsPlaying(false);
+
+    const handleActivePlayback = (forceUiUpdate: boolean) => {
+      if (audio.paused || audio.ended) return;
+
+      let t = audio.currentTime;
+      let shouldForce = forceUiUpdate;
+
+      if (loopSceneRef.current && selectedSceneRef.current && t >= selectedSceneRef.current.endSec) {
+        t = selectedSceneRef.current.startSec;
+        audio.currentTime = t;
+        lastTargetKey = '';
+        shouldForce = true;
+      }
+
+      const project = activeProjectRef.current;
+      if (project && !syncedClipPreviewRef.current && hasAnyKeyframesRef.current) {
+        const isLooping = loopSceneRef.current;
+        const currentSelectedScene = selectedSceneRef.current;
+        const constrainedSceneId =
+          isLooping && currentSelectedScene && t >= currentSelectedScene.startSec
+            ? currentSelectedScene.id
+            : null;
+        const target = resolvePlaybackPosition(project.scenes, t, { constrainedSceneId });
+        const targetKey = target ? `${target.scene.id}:${target.shot?.id ?? ''}` : '';
+        if (targetKey !== lastTargetKey) {
+          lastTargetKey = targetKey;
+          syncSelectionToPlayback(t);
+          shouldForce = true;
+        }
+      }
+
+      const now = performance.now();
+      if (shouldForce || now - lastUiUpdateMs >= 33) {
+        lastUiUpdateMs = now;
+        setPlayheadSec(t);
+      }
+    };
+
+    const tick = () => {
+      rafId = null;
+      if (audio.paused || audio.ended) return;
+      handleActivePlayback(false);
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const startRaf = () => {
+      if (rafId === null) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    const onTimeUpdate = () => {
+      if (!audio.paused && !audio.ended) {
+        handleActivePlayback(false);
+      } else {
+        setPlayheadSec(audio.currentTime);
+      }
+    };
+    const onSeeked = () => {
+      if (!audio.paused && !audio.ended) {
+        lastTargetKey = '';
+        handleActivePlayback(true);
+      } else {
+        setPlayheadSec(audio.currentTime);
+      }
+    };
+    const onPlay = () => {
+      setIsPlaying(true);
+      lastTargetKey = '';
+      if (!syncedClipPreviewRef.current && hasAnyKeyframesRef.current) {
+        setPreviewMediaMode('keyframe');
+      }
+      handleActivePlayback(true);
+      startRaf();
+    };
+    const onPause = () => {
+      stopRaf();
+      setIsPlaying(false);
+      setPlayheadSec(audio.currentTime);
+    };
+    const onEnded = () => {
+      stopRaf();
+      setIsPlaying(false);
+      setPlayheadSec(audio.currentTime);
+    };
 
     audio.addEventListener('timeupdate', onTimeUpdate);
+    audio.addEventListener('seeked', onSeeked);
     audio.addEventListener('play', onPlay);
     audio.addEventListener('pause', onPause);
     audio.addEventListener('ended', onEnded);
+
+    if (!audio.paused && !audio.ended) {
+      setIsPlaying(true);
+      handleActivePlayback(true);
+      startRaf();
+    }
+
     return () => {
+      stopRaf();
       audio.removeEventListener('timeupdate', onTimeUpdate);
+      audio.removeEventListener('seeked', onSeeked);
       audio.removeEventListener('play', onPlay);
       audio.removeEventListener('pause', onPause);
       audio.removeEventListener('ended', onEnded);
     };
-  }, [activeProject?.audio?.filename, loopScene, selectedScene]);
+  }, [activeTab, activeProject?.id, activeProject?.audio?.filename, syncSelectionToPlayback]);
+
+  const isKeyframePlaybackActive = isPlaying && !isSyncedClipPreview && hasAnyKeyframes;
+
+  const playbackTarget = useMemo(() => {
+    if (!isKeyframePlaybackActive || !activeProject) return null;
+    const constrainedSceneId =
+      loopScene && selectedScene && playheadSec >= selectedScene.startSec
+        ? selectedScene.id
+        : null;
+    return resolvePlaybackPosition(activeProject.scenes, playheadSec, { constrainedSceneId });
+  }, [isKeyframePlaybackActive, activeProject, loopScene, selectedScene, playheadSec]);
+
+  const monitorScene = isKeyframePlaybackActive ? (playbackTarget?.scene ?? null) : selectedScene;
+  const monitorShot = isKeyframePlaybackActive ? (playbackTarget?.shot ?? null) : selectedShot;
+
+  const playingSceneId = useMemo(
+    () =>
+      isPlaying && activeProject
+        ? (resolvePlaybackPosition(activeProject.scenes, playheadSec)?.scene.id ?? null)
+        : null,
+    [isPlaying, activeProject, playheadSec],
+  );
 
   const handleSeek = useCallback((sec: number) => {
     setPlayheadSec(sec);
@@ -723,6 +906,7 @@ export function App() {
             project={activeProject}
             peaks={peaks}
             selectedSceneId={selectedScene?.id ?? null}
+            playingSceneId={playingSceneId}
             playheadSec={playheadSec}
             isPlaying={isPlaying}
             loopScene={loopScene}
@@ -772,6 +956,7 @@ export function App() {
                   cooldownRemainingSec={cooldownRemainingSec}
                   cooldownReason={rateLimit.reason}
                   flushDraftRef={flushDraftRef}
+                  isEditingDraftRef={isEditingDraftRef}
                   onSelectShot={setSelectedShotId}
                   onUpdateScene={handleUpdateSingleScene}
                   onEnhanceScene={handleEnhanceScene}
@@ -819,13 +1004,17 @@ export function App() {
             <div className="min-h-0 overflow-hidden lg:col-span-4">
               <PreviewMonitor
                 project={activeProject}
-                scene={selectedScene}
-                shot={selectedShot}
+                scene={monitorScene}
+                shot={monitorShot}
                 jobs={jobs}
                 audioRef={audioRef}
                 previewMode={previewMediaMode}
                 cooldownRemainingSec={cooldownRemainingSec}
+                isKeyframePlaybackActive={isKeyframePlaybackActive}
+                playbackTarget={playbackTarget}
+                playheadSec={playheadSec}
                 onPreviewModeChange={setPreviewMediaMode}
+                onSyncedClipPreviewChange={handleSyncedClipPreviewChange}
                 onGenerateAllKeyframes={() => {
                   void flushPendingSaves().then(() => {
                     const current = activeProjectRef.current;

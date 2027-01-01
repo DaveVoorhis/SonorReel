@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -9,7 +9,15 @@ import {
   Volume2,
   XCircle,
 } from 'lucide-react';
-import type { Job, Project, Scene, Shot } from '@sonorreel/shared';
+import {
+  buildSceneShotTimings,
+  getActiveKeyframeTake,
+  type Job,
+  type PlaybackTarget,
+  type Project,
+  type Scene,
+  type Shot,
+} from '@sonorreel/shared';
 import { mediaUrl } from '../api/client';
 
 interface PreviewMonitorProps {
@@ -20,7 +28,11 @@ interface PreviewMonitorProps {
   audioRef: React.RefObject<HTMLAudioElement | null>;
   previewMode: 'clip' | 'keyframe';
   cooldownRemainingSec?: number;
+  isKeyframePlaybackActive?: boolean;
+  playbackTarget?: PlaybackTarget | null;
+  playheadSec?: number;
   onPreviewModeChange: (mode: 'clip' | 'keyframe') => void;
+  onSyncedClipPreviewChange?: (active: boolean) => void;
   onGenerateAllKeyframes: () => void;
   onGenerateAllClips: () => void;
   onGoToExport: () => void;
@@ -35,29 +47,86 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
   audioRef,
   previewMode,
   cooldownRemainingSec = 0,
+  isKeyframePlaybackActive = false,
+  playbackTarget = null,
+  playheadSec,
   onPreviewModeChange,
+  onSyncedClipPreviewChange,
   onGenerateAllKeyframes,
   onGenerateAllClips,
   onGoToExport,
   onCancelJob,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const preloadedImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const syncedCleanupRef = useRef<(() => void) | null>(null);
+  const onSyncedClipPreviewChangeRef = useRef(onSyncedClipPreviewChange);
+  onSyncedClipPreviewChangeRef.current = onSyncedClipPreviewChange;
   const [previewingSynced, setPreviewingSynced] = useState(false);
+
+  const activeKeyframeUrls = useMemo(() => {
+    const urls = new Set<string>();
+    for (const s of project.scenes) {
+      for (const sh of s.shots) {
+        const kf = getActiveKeyframeTake(sh);
+        if (kf) {
+          urls.add(mediaUrl(project.id, 'keyframes', kf.filename));
+        }
+      }
+    }
+    return Array.from(urls);
+  }, [project.id, project.scenes]);
+
+  useEffect(() => {
+    const map = preloadedImagesRef.current;
+    const valid = new Set(activeKeyframeUrls);
+    for (const url of map.keys()) {
+      if (!valid.has(url)) {
+        map.delete(url);
+      }
+    }
+    for (const url of activeKeyframeUrls) {
+      if (!map.has(url)) {
+        const img = new Image();
+        img.src = url;
+        void img.decode?.().catch(() => {});
+        map.set(url, img);
+      }
+    }
+  }, [activeKeyframeUrls]);
+
+  useEffect(() => {
+    const map = preloadedImagesRef.current;
+    return () => {
+      map.clear();
+    };
+  }, []);
 
   const activeClip = shot?.clipTakes.find((t) => t.id === shot.activeClipTakeId);
   const activeClipIndex = activeClip && shot ? shot.clipTakes.findIndex((t) => t.id === activeClip.id) : -1;
   const activeKf = shot?.keyframeTakes.find((t) => t.id === shot.activeKeyframeTakeId);
   const activeKfIndex = activeKf && shot ? shot.keyframeTakes.findIndex((t) => t.id === activeKf.id) : -1;
   const effectiveMode: 'clip' | 'keyframe' | 'empty' =
-    previewMode === 'keyframe' && activeKf
-      ? 'keyframe'
-      : previewMode === 'clip' && activeClip
-        ? 'clip'
-        : activeClip
+    isKeyframePlaybackActive && previewMode === 'keyframe'
+      ? activeKf
+        ? 'keyframe'
+        : 'empty'
+      : previewMode === 'keyframe' && activeKf
+        ? 'keyframe'
+        : previewMode === 'clip' && activeClip
           ? 'clip'
-          : activeKf
-            ? 'keyframe'
-            : 'empty';
+          : activeClip
+            ? 'clip'
+            : activeKf
+              ? 'keyframe'
+              : 'empty';
+
+  useEffect(() => {
+    return () => {
+      syncedCleanupRef.current?.();
+      syncedCleanupRef.current = null;
+    };
+  }, [activeClip?.id]);
 
   const stats = useMemo(() => {
     let totalShots = 0;
@@ -92,36 +161,70 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
     const aud = audioRef.current;
     if (!vid || !aud || !scene || !shot) return;
 
-    const offsetBeforeShot = scene.shots
-      .slice(0, shot.index)
-      .reduce((sum, s) => sum + s.targetDurationSec, 0);
-    const startSec = scene.startSec + offsetBeforeShot;
+    syncedCleanupRef.current?.();
+
+    const timing = buildSceneShotTimings(scene, 0).find((e) => e.shot.id === shot.id);
+    const startSec = timing ? timing.startSec : scene.startSec;
+    const stopAt = timing ? timing.endSec : scene.startSec + shot.targetDurationSec;
+
+    let cleaned = false;
+    const cleanup = (pauseMedia: boolean) => {
+      if (cleaned) return;
+      cleaned = true;
+      aud.removeEventListener('timeupdate', onAudTime);
+      aud.removeEventListener('pause', onStop);
+      aud.removeEventListener('ended', onStop);
+      vid.removeEventListener('pause', onStop);
+      vid.removeEventListener('ended', onStop);
+      if (syncedCleanupRef.current === cleanup) {
+        syncedCleanupRef.current = null;
+      }
+      if (pauseMedia) {
+        aud.pause();
+        vid.pause();
+      }
+      setPreviewingSynced(false);
+      onSyncedClipPreviewChangeRef.current?.(false);
+    };
+
+    const onAudTime = () => {
+      if (aud.currentTime >= stopAt) {
+        cleanup(true);
+      }
+    };
+    const onStop = () => {
+      cleanup(true);
+    };
+
+    syncedCleanupRef.current = () => cleanup(true);
+    aud.addEventListener('timeupdate', onAudTime);
+    aud.addEventListener('pause', onStop);
+    aud.addEventListener('ended', onStop);
+    vid.addEventListener('pause', onStop);
+    vid.addEventListener('ended', onStop);
 
     aud.currentTime = startSec;
     vid.currentTime = 0;
     setPreviewingSynced(true);
+    onSyncedClipPreviewChangeRef.current?.(true);
     void aud.play();
     void vid.play();
-
-    const stopAt = startSec + shot.targetDurationSec;
-    const onTime = () => {
-      if (aud.currentTime >= stopAt) {
-        aud.pause();
-        vid.pause();
-        setPreviewingSynced(false);
-        aud.removeEventListener('timeupdate', onTime);
-      }
-    };
-    aud.addEventListener('timeupdate', onTime);
-    vid.onpause = () => setPreviewingSynced(false);
   };
 
   return (
     <aside className="flex h-full flex-col gap-3 overflow-y-auto border-l border-[#2a3040] bg-[#141720] p-4">
       <div className="flex items-center justify-between">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-          Preview Monitor
-        </h3>
+        <div className="flex items-center gap-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+            Preview Monitor
+          </h3>
+          {isKeyframePlaybackActive && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300 ring-1 ring-amber-500/35">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
+              Synced
+            </span>
+          )}
+        </div>
         {shot && scene && (
           <span className="text-[11px] font-mono-time text-slate-400">
             {scene.title} · S{shot.index + 1}
@@ -172,7 +275,6 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
           />
         ) : effectiveMode === 'keyframe' && activeKf ? (
           <img
-            key={activeKf.id}
             src={mediaUrl(project.id, 'keyframes', activeKf.filename)}
             alt="Shot keyframe preview"
             className="h-full w-full object-contain"
@@ -181,9 +283,38 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
           <div className="flex flex-col items-center gap-2 px-6 text-center text-slate-500">
             <Film className="h-8 w-8 text-slate-600" />
             <p className="text-xs">
-              Generate a <span className="text-amber-300">keyframe</span> or{' '}
-              <span className="text-indigo-300">clip</span> to preview this shot.
+              {isKeyframePlaybackActive && !scene ? (
+                'No scene at current playhead.'
+              ) : isKeyframePlaybackActive && scene && shot && !activeKf ? (
+                <>
+                  No keyframe generated for {scene.title} · S{shot.index + 1} yet.
+                </>
+              ) : (
+                <>
+                  Generate a <span className="text-amber-300">keyframe</span> or{' '}
+                  <span className="text-indigo-300">clip</span> to preview this shot.
+                </>
+              )}
             </p>
+          </div>
+        )}
+        {isKeyframePlaybackActive && playbackTarget && playbackTarget.endSec > playbackTarget.startSec && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/50">
+            <div
+              className="h-full bg-amber-400"
+              style={{
+                width: `${
+                  Math.max(
+                    0,
+                    Math.min(
+                      1,
+                      ((playheadSec ?? playbackTarget.startSec) - playbackTarget.startSec) /
+                        (playbackTarget.endSec - playbackTarget.startSec),
+                    ),
+                  ) * 100
+                }%`,
+              }}
+            />
           </div>
         )}
       </div>
