@@ -67,6 +67,19 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+export function formatDateTime(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  return new Date(ms).toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
 export const api = {
   health: () => requestJson<{ ok: boolean; ffmpegVersion: string; dataDir: string }>('/api/health'),
   getRateLimit: () => requestJson<RateLimitState>('/api/ratelimit'),

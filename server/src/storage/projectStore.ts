@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
-import type { Project, ProjectSummary, StyleBible } from '@sonorreel/shared';
+import type { Project, ProjectSummary, RenderRecord, StyleBible } from '@sonorreel/shared';
 import { getDataDir } from '../config.js';
 
 export const MEDIA_CATEGORIES = ['audio', 'assets', 'keyframes', 'clips', 'renders'] as const;
@@ -96,12 +96,36 @@ export function createProject(name: string, styleBible?: Partial<StyleBible>): P
   return saveProject(project);
 }
 
+export function sortRendersNewestFirst(renders: RenderRecord[]): RenderRecord[] {
+  return [...renders].sort((a, b) => {
+    const aMs = Date.parse(a.createdAt);
+    const bMs = Date.parse(b.createdAt);
+    if (Number.isFinite(aMs) && Number.isFinite(bMs) && bMs !== aMs) {
+      return bMs - aMs;
+    }
+    return b.createdAt.localeCompare(a.createdAt);
+  });
+}
+
 export function getProject(projectId: string): Project | null {
   try {
     const filePath = projectJsonPath(projectId);
     if (!fs.existsSync(filePath)) return null;
     const raw = fs.readFileSync(filePath, 'utf8');
-    return JSON.parse(raw) as Project;
+    const project = JSON.parse(raw) as Project;
+    if (Array.isArray(project.renders) && project.renders.length > 0) {
+      const hydrated = project.renders.map((r) => {
+        if (Number.isFinite(Date.parse(r.createdAt))) return r;
+        try {
+          const stat = fs.statSync(resolveMediaFile(projectId, 'renders', r.filename));
+          return { ...r, createdAt: stat.mtime.toISOString() };
+        } catch {
+          return r;
+        }
+      });
+      project.renders = sortRendersNewestFirst(hydrated);
+    }
+    return project;
   } catch {
     return null;
   }

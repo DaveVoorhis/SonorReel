@@ -389,7 +389,7 @@ export async function assembleProjectVideo(
     return {
       id: renderId,
       filename,
-      createdAt: new Date().toISOString(),
+      createdAt: stat.mtime.toISOString(),
       durationSec: Math.round(outProbe.durationSec * 1000) / 1000,
       resolution: options.resolution,
       fps: options.fps,

@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Clapperboard,
+  Clock,
   Download,
   Loader2,
   Wallet,
@@ -17,7 +18,7 @@ import {
   type Project,
   type ProviderId,
 } from '@sonorreel/shared';
-import { formatBytes, formatTime, mediaUrl } from '../api/client';
+import { formatBytes, formatDateTime, formatTime, mediaUrl } from '../api/client';
 
 interface ExportViewProps {
   project: Project;
@@ -40,9 +41,32 @@ export const ExportView: React.FC<ExportViewProps> = ({
   const [fps, setFps] = useState<24 | 30>(24);
   const [burnLyrics, setBurnLyrics] = useState(true);
   const [includeTransitions, setIncludeTransitions] = useState(true);
-  const [selectedRenderId, setSelectedRenderId] = useState<string | null>(
-    project.renders[0]?.id ?? null,
+  const sortedRenders = useMemo(
+    () =>
+      [...project.renders].sort((a, b) => {
+        const aMs = Date.parse(a.createdAt);
+        const bMs = Date.parse(b.createdAt);
+        if (Number.isFinite(aMs) && Number.isFinite(bMs) && bMs !== aMs) {
+          return bMs - aMs;
+        }
+        return b.createdAt.localeCompare(a.createdAt);
+      }),
+    [project.renders],
   );
+  const newestRenderId = sortedRenders[0]?.id ?? null;
+  const [selectedRenderId, setSelectedRenderId] = useState<string | null>(newestRenderId);
+  const prevProjectIdRef = useRef(project.id);
+  const prevNewestRenderIdRef = useRef<string | null>(newestRenderId);
+
+  useEffect(() => {
+    const projectChanged = prevProjectIdRef.current !== project.id;
+    const newRenderAdded = newestRenderId !== null && prevNewestRenderIdRef.current !== newestRenderId;
+    if (projectChanged || newRenderAdded) {
+      setSelectedRenderId(newestRenderId);
+    }
+    prevProjectIdRef.current = project.id;
+    prevNewestRenderIdRef.current = newestRenderId;
+  }, [project.id, newestRenderId]);
 
   const activeAssembleJob = jobs.find(
     (j) => j.type === 'assemble' && (j.status === 'queued' || j.status === 'running'),
@@ -69,7 +93,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
   }, [project.scenes]);
 
   const activeRender =
-    project.renders.find((r) => r.id === selectedRenderId) ?? project.renders[0] ?? null;
+    sortedRenders.find((r) => r.id === selectedRenderId) ?? sortedRenders[0] ?? null;
 
   const canAssemble =
     Boolean(project.audio) &&
@@ -307,27 +331,28 @@ export const ExportView: React.FC<ExportViewProps> = ({
             )}
           </div>
 
-          {project.renders.length > 0 && (
+          {sortedRenders.length > 0 && (
             <div className="flex flex-col gap-2">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Render History ({project.renders.length})
+                Render History ({sortedRenders.length})
               </h3>
               <div className="flex flex-col gap-1.5">
-                {project.renders.map((r) => {
+                {sortedRenders.map((r) => {
                   const selected = activeRender?.id === r.id;
+                  const formattedCreatedAt = formatDateTime(r.createdAt);
                   return (
                     <button
                       key={r.id}
                       type="button"
                       onClick={() => setSelectedRenderId(r.id)}
-                      className={`flex items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition ${
+                      className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left text-xs transition ${
                         selected
                           ? 'border-emerald-500/60 bg-emerald-500/10 text-white'
                           : 'border-[#2a3040] bg-[#0b0d12] text-slate-300 hover:border-slate-500'
                       }`}
                     >
-                      <div className="flex items-center gap-2">
-                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
                         <span className="font-mono-time font-medium">{r.resolution} · {r.fps}fps</span>
                         <span className="text-slate-400">{formatTime(r.durationSec)}</span>
                         {r.burnLyrics && (
@@ -341,7 +366,18 @@ export const ExportView: React.FC<ExportViewProps> = ({
                           </span>
                         )}
                       </div>
-                      <span className="font-mono-time text-slate-400">{formatBytes(r.fileSizeBytes)}</span>
+                      <div className="flex shrink-0 items-center gap-3 text-[11px] font-mono-time text-slate-400">
+                        {formattedCreatedAt && (
+                          <span
+                            title={new Date(r.createdAt).toLocaleString()}
+                            className="inline-flex items-center gap-1 text-slate-400"
+                          >
+                            <Clock className="h-3 w-3 text-slate-500" />
+                            {formattedCreatedAt}
+                          </span>
+                        )}
+                        <span>{formatBytes(r.fileSizeBytes)}</span>
+                      </div>
                     </button>
                   );
                 })}
