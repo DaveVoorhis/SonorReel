@@ -76,7 +76,7 @@ Because data lives in that shared location, dev runs, `npm start`, desktop app s
      ```
    - **Windows**: double-click `start.bat` (or run `start.bat` in Command Prompt/PowerShell)
 
-   The launcher checks your Node.js version and FFmpeg availability, installs dependencies or rebuilds workspaces when needed, starts the server on `http://127.0.0.1:3001`, reuses an already-running SonorReel instance if present, and opens the studio in a **dedicated chromeless browser `--app` window** (Chrome, Edge, Brave, Chromium, or Vivaldi, falling back automatically to your default browser).
+   The launcher checks your Node.js version and FFmpeg availability, installs dependencies or rebuilds workspaces when needed, starts the server on `http://127.0.0.1:3001`, reuses an already-running SonorReel instance if present, and opens the studio in a **standalone app-style browser window** (without tabs or an address bar, using Chrome, Edge, Brave, Chromium, or Vivaldi, and falling back automatically to your default browser).
 
 4. **Verify it is running**:
    - The studio opens with **Mock Studio · $0.00** in the top-right header.
@@ -84,7 +84,7 @@ Because data lives in that shared location, dev runs, `npm start`, desktop app s
 
 ### Desktop App Shortcut (No Terminal Window)
 
-Install a native local launcher shortcut that starts the backend detached in the background, opens SonorReel in chromeless `--app` mode with no terminal window, and automatically stops the backend 8 seconds after you close the window (waiting if any generation or export job is still active):
+Install a native local launcher shortcut that starts the backend detached in the background, opens SonorReel in a standalone app-style browser window (`--app` mode) with no terminal window, and automatically stops the backend 8 seconds after you close the window (waiting if any generation or export job is still active):
 
 ```bash
 npm run install-app
@@ -301,7 +301,7 @@ Pass options directly to `node scripts/launch.mjs`, `./start.sh`, `start.bat`, o
 | --- | --- |
 | `-p, --port <port>` | Local port on `127.0.0.1` (default: `PORT` from env/`.env` or `3001`) |
 | `--data-dir <dir>` | Override `SONORREEL_DATA_DIR` for this session |
-| `--app` | Open in chromeless Chromium `--app` mode *(default)* |
+| `--app` | Open in a standalone app-style Chromium window without tabs or an address bar (`--app` mode) *(default)* |
 | `--browser`, `--tab` | Open as a normal tab in your default browser |
 | `--no-open` | Start the server without opening a browser window |
 | `--auto-stop` | Stop the backend automatically 8s after the last browser window closes (defers while jobs are running) |
@@ -339,7 +339,7 @@ npm run deploy -- --dir /path/to/sonorreel --copy-env --launch
 | `--launch` | Launch the deployed bundle immediately after staging |
 | `-p, --port <port>` | Port forwarded to the launcher when using `--launch` or `--install-app` |
 | `--data-dir <dir>` | `SONORREEL_DATA_DIR` forwarded when using `--launch` or `--install-app` |
-| `--app` / `--browser` | Use chromeless `--app` mode *(default)* or a normal browser tab |
+| `--app` / `--browser` | Use a standalone app-style window (`--app`, *default*) or a normal browser tab (`--browser`) |
 | `--auto-stop` / `--auto-stop-seconds <s>` | Configure auto-stop idle timeout (forwarded to `--launch`/`--install-app`) |
 | `--detach` | Run detached when using `--launch` |
 | `--no-open` | Do not open a browser window when using `--launch` |
